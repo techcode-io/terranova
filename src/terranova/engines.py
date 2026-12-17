@@ -24,6 +24,8 @@ import re
 import shutil
 import tempfile
 import time
+import urllib.parse
+import urllib.request
 import zipfile
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
@@ -124,17 +126,67 @@ def _binary_name(base_name: str, os_name: str) -> str:
     return f"{base_name}.exe" if os_name == "windows" else base_name
 
 
+class HttpClient:
+    """
+    `urllib3` client honouring `HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY`, like curl does.
+
+    Requests to a host excluded by `NO_PROXY`, or with no proxy configured, go direct.
+    """
+
+    def __init__(self, maxsize: int = 1) -> None:
+        """Init HTTP client."""
+        options: dict[str, object] = {
+            "maxsize": maxsize,
+            "ca_certs": certifi.where(),
+            "timeout": Timeout(connect=10, read=60),
+            "retries": Retry(
+                total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504)
+            ),
+        }
+        self.__direct: urllib3.PoolManager = urllib3.PoolManager(**options)  # pyright: ignore[reportArgumentType]
+        proxies = urllib.request.getproxies()
+        self.__proxies: dict[str, urllib3.ProxyManager] = {
+            scheme: urllib3.ProxyManager(url, **options)  # pyright: ignore[reportArgumentType]
+            for scheme in ("https", "http")
+            if (url := proxies.get(scheme))
+        }
+
+    def request(
+        self, method: str, url: str, redirect: bool = True
+    ) -> urllib3.BaseHTTPResponse:
+        """Send a request, through the proxy configured for its scheme, if any."""
+        parsed = urllib.parse.urlsplit(url)
+        pool = self.__proxies.get(parsed.scheme)
+        if pool is None or urllib.request.proxy_bypass(parsed.hostname or ""):
+            pool = self.__direct
+        return pool.request(method, url, redirect=redirect)
+
+
+def new_http_client(maxsize: int = 1) -> HttpClient:
+    """HTTP client with certifi's CA bundle, timeouts, retries and proxy support."""
+    return HttpClient(maxsize)
+
+
+def find_checksum(sums: bytes, archive_name: str) -> str | None:
+    """Find the checksum of `archive_name` in a `SHA256SUMS` file, or `None`."""
+    for line in sums.decode().splitlines():
+        parts = line.split()
+        # `sha256sum --binary` marks the name with a leading `*`
+        if len(parts) == 2 and parts[1].removeprefix("*") == archive_name:
+            return parts[0].lower()
+    return None
+
+
 def _expected_checksum(
     engine_name: str, sums: bytes, archive_name: str, version: str
 ) -> str:
     """Find the checksum of `archive_name` in a `SHA256SUMS` file."""
-    for line in sums.decode().splitlines():
-        parts = line.split()
-        if len(parts) == 2 and parts[1] == archive_name:
-            return parts[0]
-    raise EngineDownloadError(
-        engine_name, version, f"no checksum published for `{archive_name}`"
-    )
+    checksum = find_checksum(sums, archive_name)
+    if checksum is None:
+        raise EngineDownloadError(
+            engine_name, version, f"no checksum published for `{archive_name}`"
+        )
+    return checksum
 
 
 @serde
@@ -269,14 +321,7 @@ class EngineManager:
     def __init__(self) -> None:
         """Init engine manager."""
         # `maxsize` lets each concurrent version keep its own connection.
-        self.__http = urllib3.PoolManager(
-            maxsize=MAX_CONCURRENT_DOWNLOADS,
-            ca_certs=certifi.where(),
-            timeout=Timeout(connect=10, read=60),
-            retries=Retry(
-                total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504)
-            ),
-        )
+        self.__http = new_http_client(MAX_CONCURRENT_DOWNLOADS)
 
     def engines_dir(self, engine_name: str) -> Path:
         """Cache directory of `engine_name` binaries, resolved lazily like `target`."""

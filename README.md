@@ -113,6 +113,35 @@ allows with Developer Mode enabled (Settings > System > For developers) or from 
 shell. Runbook entrypoints run without a shell, so use an `.exe` or `.cmd`, or name an
 interpreter explicitly, rather than a `.sh` script.
 
+### How to upgrade
+
+```bash
+# Upgrade to the latest release
+terranova self update
+
+# Pin a version, without the confirmation prompt
+terranova self update --version 0.11.0 --yes
+
+# Only check: exits with code 1 when an update is available (e.g. in CI)
+terranova self update --check
+```
+
+- The release asset is verified against the release's `SHA256SUMS` before anything is replaced.
+- macOS: the new tarball is extracted next to the current install, then swapped in, so a failed
+  update leaves the previous version in place; the `--bin-dir` symlink keeps working.
+- Linux: the `.deb`/`.rpm` package is installed with the same package manager as the install
+  script, through `sudo` when not run as root.
+- Windows: the current files are moved aside and the new ones extracted in their place; the
+  old files are removed by a later run, once they are an hour old.
+- `--version` may pin an older release: the package manager is then told to allow the downgrade.
+- Downloads go through `HTTPS_PROXY`/`HTTP_PROXY` when set, except for hosts in `NO_PROXY`
+  (engine downloads too).
+- An install directory you can't write to fails with a hint to re-run with `sudo` (or as
+  administrator). Installs made with `pip`/`uv`, or run from source, aren't updated: upgrade
+  them with the tool that installed them.
+- Releases published before `self update` existed have no `SHA256SUMS` and can't be installed
+  with it: use the install script for those.
+
 ### Shell completion
 
 `terranova completion <bash|zsh|fish>` prints a completion script that completes commands,

@@ -17,8 +17,9 @@
 #
 # Usage: install.ps1 [-Version <x.y.z>] [-Prefix <dir>]
 #
-# Note: release assets are not checksummed; provenance can be checked with
-# `gh attestation verify <file> --repo techcode-io/terranova`.
+# Note: releases publish a `SHA256SUMS` file for their assets; provenance can be
+# checked with `gh attestation verify <file> --repo techcode-io/terranova`.
+# Once installed, upgrade with `terranova self update`.
 #
 # Terranova creates symbolic links for shared dependencies, which Windows only allows with
 # Developer Mode enabled (Settings > System > For developers) or from an elevated shell.

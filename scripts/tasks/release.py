@@ -14,6 +14,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import hashlib
 import os
 import re
 import sys
@@ -34,6 +35,7 @@ DISTRIBUTIONS_NFPM_AMD64_PATH: Final[Path] = Path(
 DISTRIBUTIONS_NFPM_ARM64_PATH: Final[Path] = Path(
     "distributions/packages/nfpm.arm64.yaml"
 )
+CHECKSUMS_PATH: Final[Path] = Path("dist") / "SHA256SUMS"
 
 
 def __update_file_version(file_path: Path, pattern: str, replacement: str) -> None:
@@ -77,6 +79,16 @@ def __set_version(version: str) -> None:
     __update_file_version(
         DISTRIBUTIONS_NFPM_ARM64_PATH, r"version: \"(.+)\"", f'version: "{version}"'
     )
+
+
+def __write_checksums(assets: list[Path]) -> Path:
+    """Write a `sha256sum`-compatible `SHA256SUMS` file covering `assets`."""
+    lines = [
+        f"{hashlib.sha256(asset.read_bytes()).hexdigest()}  {asset.name}\n"
+        for asset in sorted(assets, key=lambda path: path.name)
+    ]
+    CHECKSUMS_PATH.write_text("".join(lines))
+    return CHECKSUMS_PATH
 
 
 def pre() -> None:
@@ -127,11 +139,10 @@ def run() -> None:
         )
 
     # Create the release
-    assets = [
-        file.absolute().as_posix()
-        for file in Path("dist").glob("./terranova*")
-        if file.is_file()
-    ]
+    files = [file for file in Path("dist").glob("./terranova*") if file.is_file()]
+    # Verified by `terranova self update` before installing an asset.
+    files.append(__write_checksums(files))
+    assets = [file.absolute().as_posix() for file in files]
     Gh().release_create(release_version, f"terranova v{release_version}", assets)
 
 

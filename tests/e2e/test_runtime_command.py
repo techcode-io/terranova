@@ -91,7 +91,9 @@ def _linux(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _serve(monkeypatch: pytest.MonkeyPatch, http: FakeHttp) -> None:
     # A plain function on the class, so it receives the pool as `self` like the real method.
-    def request(_pool: urllib3.PoolManager, method: str, url: str) -> _Response:
+    def request(
+        _pool: urllib3.PoolManager, method: str, url: str, **_kwargs: object
+    ) -> _Response:
         return http.request(method, url)
 
     monkeypatch.setattr(urllib3.PoolManager, "request", request)
