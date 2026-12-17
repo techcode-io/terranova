@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from click.exceptions import Exit
+from rich.text import Text
 
 from terranova.exceptions import ExplainedError, InvalidResourcesError
 from terranova.utils import AppContext, log, serde
@@ -152,3 +154,29 @@ class TestSerdeDecorator:
         # type_check=disabled means a mismatched type is not rejected.
         result = from_dict(Sample, {"value": 123})
         assert result.value == 123
+
+
+class TestConsoleLogStyles:
+    """Only the marker carries its colour, so `code` spans stay distinguishable."""
+
+    @pytest.mark.parametrize(
+        ("emit", "marker_style"),
+        [
+            (lambda: log.action("run `x`"), "tn.action"),
+            (lambda: log.success("run `x`"), "tn.success"),
+        ],
+    )
+    def test_marker_style_does_not_leak_into_message(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        emit: Callable[[], None],
+        marker_style: str,
+    ) -> None:
+        printed: list[object] = []
+        monkeypatch.setattr(log.console, "print", printed.append)
+        emit()
+        (text,) = printed
+        assert isinstance(text, Text)
+        assert text.style == ""
+        assert text.spans[0].style == marker_style
+        assert any(span.style == "tn.code" for span in text.spans)

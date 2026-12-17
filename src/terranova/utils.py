@@ -16,6 +16,7 @@
 #
 import io
 import os
+import re
 import sys
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -24,6 +25,8 @@ from typing import Final, NoReturn, dataclass_transform, override
 
 from click.exceptions import Exit
 from rich.console import Console, RenderableType
+from rich.text import Text
+from rich.theme import Theme
 from serde import disabled, field
 from serde import serde as inner_serde
 
@@ -116,13 +119,50 @@ class Log(ABC):
         raise Exit(code=raise_exit)
 
 
+# Every style used by terranova's terminal output, so the look is tuned in one place
+THEME: Final[Theme] = Theme(
+    {
+        "tn.action": "bold cyan",
+        "tn.success": "bold green",
+        "tn.failure": "bold red",
+        "tn.gutter": "red",
+        "tn.label": "bold",
+        "tn.code": "cyan",
+        "tn.muted": "dim",
+    }
+)
+
+# `inline code` spans in messages; backticks stay so plain-text logs keep the delimiters
+_CODE_SPAN: Final[re.Pattern[str]] = re.compile(r"`([^`]+)`")
+
+
+def styled(msg: object, style: str = "") -> Text:
+    """
+    Turn a message into `rich` text, highlighting its `inline code` spans.
+
+    Messages are never parsed as `rich` markup: paths, terraform diagnostics and
+    error details may hold square brackets that would be swallowed otherwise.
+    """
+    text = Text(style=style)
+    raw = str(msg)
+    pos = 0
+    for match in _CODE_SPAN.finditer(raw):
+        text.append(raw[pos : match.start()])
+        text.append("`", style="tn.muted")
+        text.append(match.group(1), style="tn.code")
+        text.append("`", style="tn.muted")
+        pos = match.end()
+    text.append(raw[pos:])
+    return text
+
+
 def _new_console(stderr: bool = False) -> Console:
     """
     Create a console that survives redirected output on Windows.
 
     A piped or redirected stream there defaults to the ANSI code page, which cannot encode
-    the `⇒` and `✓` markers, and `rich` would still take its legacy Windows renderer for it.
-    Both are only needed for a real terminal, so switch them off for anything else.
+    the `▸`, `✔` and `✘` markers, and `rich` would still take its legacy Windows renderer
+    for it. Both are only needed for a real terminal, so switch them off for anything else.
     """
     stream = sys.stderr if stderr else sys.stdout
     legacy_windows: bool | None = None
@@ -130,7 +170,7 @@ def _new_console(stderr: bool = False) -> Console:
         legacy_windows = False
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8", errors="replace")
-    return Console(stderr=stderr, legacy_windows=legacy_windows)
+    return Console(stderr=stderr, legacy_windows=legacy_windows, theme=THEME)
 
 
 class ConsoleLog(Log):
@@ -155,12 +195,14 @@ class ConsoleLog(Log):
     @override
     def action(self, msg: object) -> None:
         """Log an action."""
-        self.__console.print(f"[yellow]⇒[/yellow] {msg}")
+        self.__console.print(Text.assemble(("▸ ", "tn.action"), styled(msg)))
 
     @override
     def success(self, msg: object) -> None:
         """Log a success."""
-        self.__console.print(f"[green]✓[/green] Succeeded to {msg}")
+        self.__console.print(
+            Text.assemble(("✔ ", "tn.success"), styled(f"Succeeded to {msg}"))
+        )
 
     @override
     def render(self, renderable: RenderableType, err: bool = False) -> None:
@@ -172,25 +214,40 @@ class ConsoleLog(Log):
 
     @override
     def failure(self, msgs: str | list[str], err: Exception | None = None) -> None:
-        """Log a failure."""
+        """
+        Log a failure.
+
+        The headline is followed by its details, each hung off a red gutter so a
+        multi-line failure reads as one block even when interleaved with other output.
+        """
         err_console = self.__err_console
         if self.__debug and err:
             err_console.print_exception()
             err_console.print(err)
         if not isinstance(msgs, list):
             msgs = [msgs]
-        err_console.print(f"[red]x[/red] Failed to {msgs[0]!s}")
-        for msg in msgs[1:]:
-            err_console.print(f"  {msg!s}")
+        err_console.print(
+            Text.assemble(
+                ("✘ ", "tn.failure"),
+                styled(f"Failed to {msgs[0]!s}", style="bold"),
+            )
+        )
 
-        # Render explained error
+        details: list[Text] = [styled(msg) for msg in msgs[1:]]
         if err:
             if isinstance(err, ExplainedError):
-                err_console.print(f"  Cause: {err.cause}")
+                details.append(self.__labelled("Cause", err.cause))
                 if err.resolution:
-                    err_console.print(f"  Resolution: {err.resolution}")
+                    details.append(self.__labelled("Resolution", err.resolution))
             else:
-                err_console.print(f"  Details: {err}")
+                details.append(self.__labelled("Details", err))
+        for detail in details:
+            for line in detail.split("\n"):
+                err_console.print(Text.assemble(("│ ", "tn.gutter"), line))
+
+    @staticmethod
+    def __labelled(label: str, value: object) -> Text:
+        return Text.assemble((f"{label}: ", "tn.label"), styled(value))
 
 
 @dataclass(frozen=True)
