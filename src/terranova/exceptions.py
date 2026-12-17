@@ -116,6 +116,31 @@ class InteractiveApprovalError(ExplainedError):
         )
 
 
+class MissingResourcesPathError(ExplainedError):
+    """Represents a resources path that doesn't exist or isn't a directory."""
+
+    def __init__(self, path: Path) -> None:
+        """Init missing resources path error."""
+        super().__init__(
+            cause=f"`{path.as_posix()}` doesn't exist or isn't a directory",
+            resolution="Pass a path relative to the resources directory, "
+            + "or omit it to target every resource group.",
+        )
+
+
+class OutsideResourcesPathError(ExplainedError):
+    """Represents a resources path that points outside the resources directory."""
+
+    def __init__(self, path: str, resources_dir: Path) -> None:
+        """Init outside resources path error."""
+        super().__init__(
+            cause=f"`{path}` is outside the resources directory "
+            + f"`{resources_dir.as_posix()}`",
+            resolution="Pass a path relative to the resources directory, "
+            + "without leading `..` or an absolute path.",
+        )
+
+
 class GitRepositoryError(ExplainedError):
     """Represents a failure to resolve the git repository backing the resources directory."""
 

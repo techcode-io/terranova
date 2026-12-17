@@ -2,6 +2,7 @@ import base64
 import json
 from pathlib import Path
 
+import pytest
 from click.testing import CliRunner
 
 from terranova.cli import main
@@ -19,6 +20,17 @@ def test_apply_normal_success(
     )
     assert result.exit_code == 0
     assert "-auto-approve" in fake_terraform_bin.captured_argv
+
+
+@pytest.mark.usefixtures("fake_terraform_bin")
+def test_apply_nonexistent_path_fails_with_error(runner: CliRunner) -> None:
+    fixture_dir = PROJECT_TESTS_FIXTURES_DIR / "simple_resource_group"
+    result = runner.invoke(
+        main,
+        args=["--conf-dir", str(fixture_dir), "apply", "--auto-approve", "nope"],
+    )
+    assert result.exit_code == 1
+    assert "doesn't exist or isn't a directory" in result.output
 
 
 def test_apply_target_flag_forwarded(

@@ -205,8 +205,41 @@ class TestResourceDirs:
         (tmp_path / "resources").mkdir()
         assert resource_dirs(resources_dir, None) == []
 
-    def test_nonexistent_path_returns_empty_list(self, resources_dir: Path) -> None:
-        assert resource_dirs(resources_dir, "does/not/exist") == []
+    def test_nonexistent_path_calls_log_fatal(self, resources_dir: Path) -> None:
+        with pytest.raises(Exit):
+            resource_dirs(resources_dir, "does/not/exist")
+
+    @pytest.mark.parametrize("path", ["..", "../other", "group_a/../../other"])
+    def test_path_escaping_resources_dir_calls_log_fatal(
+        self, tmp_path: Path, resources_dir: Path, path: str
+    ) -> None:
+        _write_manifest_dir(tmp_path, "other", "group_b")
+        _write_manifest_dir(tmp_path, "resources", "group_a")
+        with pytest.raises(Exit):
+            resource_dirs(resources_dir, path)
+
+    def test_absolute_path_calls_log_fatal(
+        self, tmp_path: Path, resources_dir: Path
+    ) -> None:
+        _write_manifest_dir(tmp_path, "resources", "group_a")
+        with pytest.raises(Exit):
+            resource_dirs(resources_dir, str(resources_dir / "group_a"))
+
+    def test_path_with_inner_parent_segment_stays_inside(
+        self, tmp_path: Path, resources_dir: Path
+    ) -> None:
+        group_a = _write_manifest_dir(tmp_path, "resources", "group_a")
+        _write_manifest_dir(tmp_path, "resources", "group_b")
+        assert resource_dirs(resources_dir, "group_b/../group_a") == [
+            (group_a, "group_a")
+        ]
+
+    def test_file_path_calls_log_fatal(
+        self, tmp_path: Path, resources_dir: Path
+    ) -> None:
+        _write_manifest_dir(tmp_path, "resources", "group_a")
+        with pytest.raises(Exit):
+            resource_dirs(resources_dir, "group_a/manifest.yml")
 
     def test_with_path_filters_to_subdir(
         self, tmp_path: Path, resources_dir: Path
