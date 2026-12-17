@@ -36,6 +36,8 @@ from terranova.exceptions import (
     ImportOutputError,
     InvalidResourcesError,
     ManifestError,
+    MissingResourcesPathError,
+    OutsideResourcesPathError,
     SelfImportNotReadyError,
 )
 from terranova.executor import ResourceGroupResult, ResourceGroupTask, create_executor
@@ -265,7 +267,20 @@ def resource_dirs(resources_dir: Path, path: str | None) -> list[tuple[Path, str
     Returns:
         list of all resource dirs.
     """
-    search_dir = resources_dir.joinpath(path) if path else resources_dir
+    if not path:
+        return find_all_resource_dirs(resources_dir)
+    # Checked lexically (not `resolve()`) so `rel_path` slicing in
+    # `find_all_resource_dirs` stays aligned with `resources_dir`.
+    rel = Path(os.path.normpath(path))
+    if rel.is_absolute() or rel.anchor or (rel.parts and rel.parts[0] == os.pardir):
+        log.fatal(
+            f"find resources at `{path}`",
+            OutsideResourcesPathError(path, resources_dir),
+        )
+    search_dir = resources_dir.joinpath(rel)
+    # `os.walk` silently yields nothing for a missing dir: fail loudly instead.
+    if not search_dir.is_dir():
+        log.fatal(f"find resources at `{path}`", MissingResourcesPathError(search_dir))
     return find_all_resource_dirs(resources_dir, search_dir)
 
 
