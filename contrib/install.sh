@@ -18,8 +18,9 @@
 #
 # Usage: install.sh [--version <x.y.z>] [--prefix <dir>] [--bin-dir <dir>]
 #
-# Note: release assets are not checksummed; provenance can be checked with
-# `gh attestation verify <file> --repo techcode-io/terranova`.
+# Note: releases publish a `SHA256SUMS` file for their assets; provenance can be
+# checked with `gh attestation verify <file> --repo techcode-io/terranova`.
+# Once installed, upgrade with `terranova self update`.
 
 set -eu
 

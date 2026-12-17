@@ -117,7 +117,9 @@ def linux(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def _serve(monkeypatch: pytest.MonkeyPatch, http: FakeHttp) -> None:
     # A plain function on the class, so it receives the pool as `self` like the real method
-    def request(_pool: urllib3.PoolManager, method: str, url: str) -> _Response:
+    def request(
+        _pool: urllib3.PoolManager, method: str, url: str, **_kwargs: object
+    ) -> _Response:
         return http.request(method, url)
 
     monkeypatch.setattr(urllib3.PoolManager, "request", request)
@@ -610,3 +612,43 @@ def test_prune_dry_run_does_not_delete(cache_dir: Path) -> None:
     removed = EngineManager().prune([], dry_run=True)
     assert [(i.engine_name, i.version) for i in removed] == [("terraform", "1.8.0")]
     assert stale.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("sums", "expected"),
+    [
+        (b"ABC  terraform.zip\n", "abc"),
+        (b"abc *terraform.zip\n", "abc"),
+        (b"abc  other.zip\n", None),
+        (b"", None),
+    ],
+)
+def test_find_checksum(sums: bytes, expected: str | None) -> None:
+    assert engines.find_checksum(sums, "terraform.zip") == expected
+
+
+@pytest.mark.parametrize(
+    ("url", "proxied"),
+    [
+        ("https://releases.hashicorp.com/terraform", True),
+        ("https://internal.example.com/terraform", False),
+    ],
+)
+def test_http_client_honours_proxy_env(
+    monkeypatch: pytest.MonkeyPatch, url: str, proxied: bool
+) -> None:
+    for name in ("HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.example.com:3128")
+    monkeypatch.setenv("NO_PROXY", "internal.example.com")
+    pools: list[urllib3.PoolManager] = []
+
+    def request(
+        pool: urllib3.PoolManager, _method: str, _url: str, **_kwargs: object
+    ) -> _Response:
+        pools.append(pool)
+        return _Response(200)
+
+    monkeypatch.setattr(urllib3.PoolManager, "request", request)
+    _ = engines.new_http_client().request("GET", url)
+    assert isinstance(pools[0], urllib3.ProxyManager) is proxied

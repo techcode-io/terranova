@@ -43,9 +43,11 @@ from terranova.commands.output import output
 from terranova.commands.plan import plan
 from terranova.commands.runbook import runbook
 from terranova.commands.runtime import runtime
+from terranova.commands.self import self_group
 from terranova.commands.taint import taint
 from terranova.commands.untaint import untaint
 from terranova.commands.validate import validate
+from terranova.updater import cleanup_previous_update
 from terranova.utils import AppContext, log
 
 
@@ -71,15 +73,16 @@ from terranova.utils import AppContext, log
 def main(ctx: click.Context, debug: bool, verbose: bool, conf_dir: Path) -> None:
     """Terranova is a thin wrapper for Terraform that provides extra tools and logic to handle Terraform configurations at scale."""
     # Checked here rather than with `click.Path(exists=True)` so that
-    # `terranova completion`/`runtime` work without a conf dir.
+    # `terranova completion`/`runtime`/`self` work without a conf dir.
     if (
-        ctx.invoked_subcommand not in ("completion", "runtime")
+        ctx.invoked_subcommand not in ("completion", "runtime", "self")
         and not conf_dir.exists()
     ):
         raise click.BadParameter(
             f"Path '{conf_dir}' does not exist.", ctx=ctx, param_hint="'--conf-dir'"
         )
     log.configure(debug)
+    cleanup_previous_update()
     ctx.obj = AppContext(conf_dir=conf_dir, verbose=verbose)
 
 
@@ -98,6 +101,7 @@ main.add_command(output)
 main.add_command(plan)
 main.add_command(runbook)
 main.add_command(runtime)
+main.add_command(self_group)
 main.add_command(taint)
 main.add_command(untaint)
 main.add_command(validate)

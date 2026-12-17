@@ -296,3 +296,66 @@ class SelfImportNotReadyError(RunbookError):
             ),
             resolution=f"Run `terranova apply {rel_path}` first so the output exists.",
         )
+
+
+class SelfUpdateError(ExplainedError):
+    """Represents an error while updating terranova itself."""
+
+
+class UnsupportedInstallMethodError(SelfUpdateError):
+    """Represents an installation `terranova self update` can't replace."""
+
+    def __init__(self, reason: str, resolution: str | None = None) -> None:
+        """Init unsupported install method error."""
+        super().__init__(
+            cause=f"This terranova installation can't update itself: {reason}",
+            resolution=resolution
+            or (
+                "Upgrade terranova with the tool that installed it "
+                "(e.g. `uv tool upgrade terranova`), or re-run the install script."
+            ),
+        )
+
+
+class SelfUpdateDownloadError(SelfUpdateError):
+    """Represents a failed lookup or download of a terranova release."""
+
+    def __init__(self, version: str, reason: str) -> None:
+        """Init self update download error."""
+        super().__init__(
+            cause=f"Unable to download terranova `{version}`: {reason}",
+            resolution="Check the version exists and that github.com is reachable.",
+        )
+
+
+class SelfUpdateChecksumError(SelfUpdateError):
+    """Represents a release asset whose checksum doesn't match the published one."""
+
+    def __init__(self, version: str, asset_name: str) -> None:
+        """Init self update checksum error."""
+        super().__init__(
+            cause=f"Checksum mismatch for `{asset_name}` of terranova `{version}`",
+            resolution="Retry the update; if it persists, do not install this release.",
+        )
+
+
+class SelfUpdatePermissionError(SelfUpdateError):
+    """Represents an installation the current user isn't allowed to replace."""
+
+    def __init__(self, path: Path) -> None:
+        """Init self update permission error."""
+        super().__init__(
+            cause=f"No write permission on `{path.as_posix()}`",
+            resolution="Re-run the command with `sudo`, or as administrator on Windows.",
+        )
+
+
+class SelfUpdateInstallError(SelfUpdateError):
+    """Represents a failure to install a downloaded release."""
+
+    def __init__(self, version: str, reason: str) -> None:
+        """Init self update install error."""
+        super().__init__(
+            cause=f"Unable to install terranova `{version}`: {reason}",
+            resolution="Check the output above, or install the release with the install script.",
+        )
