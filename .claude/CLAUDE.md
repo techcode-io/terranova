@@ -225,6 +225,7 @@ Custom exceptions in `src/terranova/exceptions.py`:
 - `RunbookError` / `AmbiguousRunbookError`: Multiple runbooks match a name
 - `MissingRunbookError`: Named runbook not found
 - `MissingRunbookEnvError`: Required env var for runbook missing
+- `MoveError` (and subclasses such as `PendingChangesError`, `IncompleteMoveError`): `terranova mv` can't move a resource group
 
 Wrap marshmallow `ValidationError` in `InvalidManifestError` when catching.
 

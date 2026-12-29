@@ -23,6 +23,9 @@ once per run, however many manifests it is applied to.
 
 When a new manifest version is released, add its recipe class and register it
 in `MIGRATION_RECIPES`.
+
+`rewrite_import_sources` relies on the same round-trip machinery to follow a
+resource group moved by `terranova mv`.
 """
 
 import io
@@ -30,21 +33,25 @@ import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, ClassVar, Final, Self, final, override
+from typing import Any, ClassVar, Final, Self, cast, final, override
 
 import click
 import yaml
 from marshmallow import ValidationError
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
+from ruamel.yaml.error import YAMLError
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString
 
 from terranova.exceptions import (
     InvalidManifestError,
+    ManifestError,
     MissingManifestError,
     UnreadableManifestError,
+    UnrewritableImportsError,
     VersionManifestError,
 )
+from terranova.graph import normalize_rel_path
 from terranova.io import write_atomic
 from terranova.schemas.manifest import LATEST_MANIFEST_VERSION, MANIFEST_SCHEMAS
 
@@ -303,13 +310,17 @@ def recipes_from(version: str) -> list[type[MigrationRecipe]]:
     return chain
 
 
-def _read_yaml(path: Path) -> tuple[str, dict[str, Any]]:  # pyright: ignore[reportExplicitAny]
-    """Read a manifest as raw text and as a plain mapping carrying a `version`."""
+def _read_yaml(path: Path, keep_newlines: bool = False) -> tuple[str, dict[str, Any]]:  # pyright: ignore[reportExplicitAny]
+    """
+    Read a manifest as raw text and as a plain mapping carrying a `version`.
+
+    Line endings are read as `\\n`, unless `keep_newlines` leaves them as they are.
+    """
     if not path.is_file():
         raise MissingManifestError(path)
     try:
-        text = path.read_text(encoding="utf-8")
-    except OSError as err:
+        text = path.read_text(encoding="utf-8", newline="" if keep_newlines else None)
+    except (OSError, UnicodeDecodeError) as err:
         raise UnreadableManifestError(path) from err
     try:
         data = yaml.safe_load(text)  # pyright: ignore[reportAny]
@@ -383,3 +394,180 @@ def migrate_manifest(
     if not dry_run:
         write_atomic(path, new_text)
     return MigrationOutcome(version, LATEST_MANIFEST_VERSION, tuple(changes))
+
+
+def _import_source(entry: object) -> str | None:
+    """Normalized `from` of an `imports` entry, `None` when it has none."""
+    if not isinstance(entry, dict):
+        return None
+    value = cast("dict[str, object]", entry).get("from")
+    return normalize_rel_path(value) if isinstance(value, str) else None
+
+
+_SAFE_PLAIN = re.compile(r"[A-Za-z0-9_./-]+")
+"""A value safe to write unquoted, in block or flow context."""
+
+
+def _scalar_end(line: str, column: int, flow: bool) -> int | None:
+    """
+    End of the scalar starting at `column` of `line`, `None` if it goes on.
+
+    A plain scalar ends at a comment (` #`) or the end of the line, or at `,`,
+    `]` and `}` too in a `flow` collection.
+    """
+    quote = line[column]
+    i = column + 1
+    if quote not in "\"'":
+        stops = "\r\n,]}" if flow else "\r\n"
+        while i < len(line) and line[i] not in stops:
+            if line[i] == "#" and line[i - 1] in " \t":
+                break
+            i += 1
+        return column + len(line[column:i].rstrip())
+    while i < len(line):
+        if (quote == '"' and line[i] == "\\") or (
+            quote == "'" and line.startswith("''", i)
+        ):
+            i += 2
+        elif line[i] == quote:
+            return i + 1
+        else:
+            i += 1
+    return None
+
+
+def _replacement(quote: str, value: str) -> str:
+    """`value` as a YAML scalar, in the quoting style of the one it replaces."""
+    if quote == "'":
+        return "'" + value.replace("'", "''") + "'"
+    if quote != '"' and _SAFE_PLAIN.fullmatch(value):
+        # Unquoted, unless it would read as something else (a number, `yes`...)
+        try:
+            if cast("object", yaml.safe_load(value)) == value:
+                return value
+        except yaml.YAMLError:
+            pass
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _rewritten_imports(
+    path: Path,
+    text: str,
+    version: str,
+    plain: dict[str, Any],  # pyright: ignore[reportExplicitAny]
+    source: str,
+    destination: str,
+) -> tuple[str, int]:
+    """
+    The manifest `text` with its `imports[].from: <source>` at `destination`.
+
+    Only the `from` scalars are replaced, right in the text: dumping the
+    document again would reformat it (indentation, line breaks...).
+
+    Returns:
+        the new text and the number of entries rewritten.
+
+    Raises:
+        ManifestError: the manifest is invalid, or the rewrite didn't give the
+            expected imports.
+    """
+    _validate(path, version, plain)
+    yml = _round_trip_yaml()
+    try:
+        data: CommentedMap = yml.load(text)  # pyright: ignore[reportAny, reportUnknownMemberType]
+    except YAMLError as err:
+        # Stricter than PyYAML, e.g. on duplicate keys
+        raise InvalidManifestError(path) from err
+
+    # Line breaks as YAML counts them: `splitlines` would also split on U+2028...
+    # As YAML breaks lines (`\r\n`, `\n`, `\r`): `splitlines` would also
+    # split on U+2028... A line mismatch still can't go unnoticed: the result
+    # is checked below.
+    lines = re.split(r"(?<=\n)|(?<=\r)(?!\n)", text)
+    positions: list[tuple[int, int, bool]] = []
+    for entry in cast("list[object]", data["imports"]):
+        if isinstance(entry, CommentedMap) and _import_source(entry) == source:
+            if "from" not in entry.lc.data:  # pyright: ignore[reportUnknownMemberType]
+                # Merged in (`<<: *anchor`): rewriting the anchor would change
+                # every entry using it
+                raise InvalidManifestError(path)
+            line, column = cast("tuple[int, int]", entry.lc.value("from"))  # pyright: ignore[reportUnknownMemberType]
+            flow = bool(entry.fa.flow_style())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+            positions.append((line, column, flow))
+    for line, column, flow in sorted(positions, reverse=True):
+        if line >= len(lines) or column >= len(lines[line]):
+            raise InvalidManifestError(path)
+        end = _scalar_end(lines[line], column, flow)
+        if end is None:
+            # A quoted scalar spanning several lines: not worth supporting
+            raise InvalidManifestError(path)
+        scalar = _replacement(lines[line][column], destination)
+        lines[line] = lines[line][:column] + scalar + lines[line][end:]
+    new_text = "".join(lines)
+
+    # The very imports expected, each pointing where it did but at `source`
+    try:
+        new_plain = yaml.safe_load(new_text)  # pyright: ignore[reportAny]
+    except yaml.YAMLError as err:
+        raise InvalidManifestError(path) from err
+    if not isinstance(new_plain, dict):
+        raise InvalidManifestError(path)
+    _validate(path, version, new_plain)  # pyright: ignore[reportUnknownArgumentType]
+    expected = [
+        destination if current == source else current
+        for current in map(_import_source, cast("list[object]", plain["imports"]))
+    ]
+    actual = list(
+        map(_import_source, cast("list[object]", new_plain.get("imports") or []))  # pyright: ignore[reportUnknownMemberType]
+    )
+    if actual != expected:
+        raise InvalidManifestError(path)
+    return new_text, len(positions)
+
+
+def rewrite_import_sources(
+    path: Path, source: str, destination: str, dry_run: bool = False
+) -> int:
+    """
+    Point every `imports[].from` of a manifest that targets `source` at `destination`.
+
+    Comments, key order and quoting are preserved. The manifest is validated
+    against its schema before and after the rewrite, and nothing is written
+    unless both checks pass or when nothing has to change.
+
+    Args:
+        path: the `manifest.yml` file.
+        source: resource group path the imports currently point at, relative
+            to the resources directory.
+        destination: resource group path to point them at instead.
+        dry_run: count the entries to rewrite without writing.
+
+    Returns:
+        the number of `imports` entries rewritten (or to rewrite).
+
+    Raises:
+        ManifestError: the manifest can't be read, is invalid or has an
+            unsupported version. The file is left untouched.
+    """
+    # Line endings are kept, to write them back unchanged
+    text, plain = _read_yaml(path, keep_newlines=True)
+    version = str(plain["version"])  # pyright: ignore[reportAny]
+    imports = cast("object", plain.get("imports"))
+    if not isinstance(imports, list):
+        return 0
+    source = normalize_rel_path(source)
+    if not any(
+        _import_source(entry) == source for entry in cast("list[object]", imports)
+    ):
+        return 0
+    try:
+        new_text, rewritten = _rewritten_imports(
+            path, text, version, plain, source, normalize_rel_path(destination)
+        )
+    except ManifestError as err:
+        # It does import from `source`: leaving it so would break it
+        raise UnrewritableImportsError(path, source) from err
+
+    if not dry_run:
+        write_atomic(path, new_text, newline="")
+    return rewritten

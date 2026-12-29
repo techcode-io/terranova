@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
@@ -299,6 +300,10 @@ class TerraformChangeError(ErrorReturnCode):
         self.summary: ChangeSummary = summary
 
 
+_WORKSPACE_ENTRY = re.compile(r"[* ] (\S+)")
+"""A line of `workspace list`, anything else (e.g. a warning) being skipped."""
+
+
 class Terraform(Bind):
     """Represents a bind to terraform command."""
 
@@ -310,9 +315,16 @@ class Terraform(Bind):
         verbose: bool = False,
         binary: Path | None = None,
         engine_name: str = "terraform",
+        data_dir: Path | None = None,
     ) -> None:
-        """Init terraform bind, using `binary` instead of the `PATH` lookup if given."""
+        """
+        Init terraform bind, using `binary` instead of the `PATH` lookup if given.
+
+        `data_dir` replaces the working directory's `.terraform` (`TF_DATA_DIR`),
+        to configure another backend without touching the existing one.
+        """
         self.__plugin_cache_dir = plugin_cache_dir
+        self.__data_dir = data_dir
         self.__variables = variables
         self.__verbose = verbose
 
@@ -365,6 +377,9 @@ class Terraform(Bind):
             self.__plugin_cache_dir.absolute().as_posix()
         )
 
+        if self.__data_dir:
+            additional_env_vars["TF_DATA_DIR"] = self.__data_dir.absolute().as_posix()
+
         # Enable debug
         if self.__verbose:
             additional_env_vars["TF_LOG"] = "DEBUG"
@@ -378,21 +393,46 @@ class Terraform(Bind):
         no_backend: bool = False,
         reconfigure: bool = False,
         upgrade: bool = False,
+        force_copy: bool = False,
+        input: bool = True,
     ) -> None:
         """Prepare your working directory for other commands."""
         args = ["init"]
+        if not input:
+            args.append("-input=false")
         if reconfigure:
             args.append("-reconfigure")
         if upgrade:
             args.append("-upgrade")
         if migrate_state:
             args.append("-migrate-state")
+        if force_copy:
+            args.append("-force-copy")
         if no_backend:
             args.append("-backend=false")
         if backend_config:
             for key, value in backend_config.items():
                 args.append(f"-backend-config={key}={value}")
         self._command(*args).inherit().exec()
+
+    def workspaces(self) -> list[str]:
+        """List the workspaces of the configured backend."""
+        capture = StringIO()
+        self._command("workspace", "list").stdout(capture).inherit_out(
+            if_unset=True
+        ).exec()
+        # One per line, the current one marked: `* default`, `  prod`
+        return [
+            entry.group(1)
+            for line in capture.getvalue().splitlines()
+            if (entry := _WORKSPACE_ENTRY.fullmatch(line.rstrip()))
+        ]
+
+    def state_pull(self) -> str:
+        """Read the state of the current workspace, empty when there is none."""
+        capture = StringIO()
+        self._command("state", "pull").stdout(capture).inherit_out(if_unset=True).exec()
+        return capture.getvalue().strip()
 
     def validate(self) -> ValidationResult:
         """
@@ -472,8 +512,15 @@ class Terraform(Bind):
         try:
             self._command(*args).stdout(capture).stderr(capture).exec()
         except ErrorReturnCode as err:
-            summary = ChangeSummary.parse_failure(capture.getvalue(), err.exit_code)
-            self._render_summary(rel_path, summary, quiet)
+            # With `-detailed-exitcode`, 2 is a plan that succeeded, with changes
+            has_changes = detailed_exitcode and err.exit_code == 2
+            summary = (
+                ChangeSummary.parse(capture.getvalue())
+                if has_changes
+                else ChangeSummary.parse_failure(capture.getvalue(), err.exit_code)
+            )
+            # The group is reported as failed: what changes tells why
+            self._render_summary(rel_path, summary, quiet and not has_changes)
             raise TerraformChangeError(
                 cmd=err.cmd,
                 exit_code=err.exit_code,
@@ -615,6 +662,21 @@ class Git(Bind):
         untracked = [line for line in capture.getvalue().splitlines() if line]
 
         return tracked + untracked
+
+    def is_tracked(self, path: Path) -> bool:
+        """Whether `path` (a file, or a directory holding one) is tracked by git."""
+        capture = StringIO()
+        self._command("ls-files", "--", path.as_posix()).stdout(capture).stderr(
+            StringIO()
+        ).exec()
+        return bool(capture.getvalue().strip())
+
+    def mv(self, source: Path, destination: Path) -> None:
+        """Move or rename a file or a directory, keeping its history."""
+        # stderr is inherited, so git's own explanation is shown on failure
+        self._command(
+            "mv", "--", source.as_posix(), destination.as_posix()
+        ).inherit_out().exec()
 
     def init(self) -> None:
         """Create an empty git repository - only used to build fixtures in tests."""

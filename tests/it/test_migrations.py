@@ -14,13 +14,22 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
+import os
+import re
 import textwrap
 from pathlib import Path
+from typing import cast
 
 import pytest
+import yaml
 from ruamel.yaml.comments import CommentedMap
 
-from terranova.exceptions import InvalidManifestError, VersionManifestError
+from terranova.exceptions import (
+    InvalidManifestError,
+    UnreadableManifestError,
+    UnrewritableImportsError,
+    VersionManifestError,
+)
 from terranova.migrations import (
     ADD_ENGINE_CHANGE,
     MIGRATION_RECIPES,
@@ -30,6 +39,7 @@ from terranova.migrations import (
     RecipeBook,
     migrate_manifest,
     recipes_from,
+    rewrite_import_sources,
 )
 from terranova.schemas.manifest import LATEST_MANIFEST_VERSION, MANIFEST_SCHEMAS
 
@@ -145,6 +155,14 @@ def test_bump_preserves_comments_and_adds_default_engine(tmp_path: Path) -> None
     assert text.index("metadata:") < text.index("dependencies:") < text.index("engine:")
 
 
+def test_crlf_manifest_is_written_with_uniform_line_endings(tmp_path: Path) -> None:
+    path = _write(tmp_path, V1_0)
+    text = "# top\n" + path.read_text()
+    _ = path.write_bytes(text.replace("\n", "\r\n").encode())
+    assert migrate_manifest(path, RecipeBook()).migrated
+    assert b"\r" not in path.read_bytes().replace(os.linesep.encode(), b"\n")
+
+
 def test_custom_engine_choice(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _ = _prompting(monkeypatch, EngineChoice("opentofu", "1.9.5"))
     path = _write(tmp_path, V1_0)
@@ -218,3 +236,182 @@ def test_unknown_version_is_an_error(tmp_path: Path) -> None:
     path = _write(tmp_path, 'version: "9.9"\n')
     with pytest.raises(VersionManifestError):
         migrate_manifest(path, RecipeBook())
+
+
+IMPORTS = """
+    # keep me
+    version: "1.2"
+    metadata:
+      name: Consumer
+      description: d
+      url: https://example.com
+      contact: mailto:a@example.com
+    imports:
+      - from: "./team/producer/"  # inline
+        import: a
+      - from: other
+        import: b
+      - from: team/producer
+        import: c
+        as: d
+"""
+
+
+class TestRewriteImportSources:
+    def test_rewrites_matching_entries_only(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, IMPORTS)
+        assert rewrite_import_sources(path, "team/producer", "infra/producer") == 2
+        text = path.read_text()
+        # Quoting and the inline comment are kept
+        assert re.search(r'- from: "infra/producer" +# inline', text)
+        assert "- from: infra/producer\n" in text
+        assert "- from: other\n" in text
+        assert text.startswith("# keep me\n")
+
+    def test_changes_nothing_else_in_the_file(self, tmp_path: Path) -> None:
+        text = (
+            'version: "1.2"\n'
+            "metadata:\n"
+            "    name: n\n"
+            "    description: d\n"
+            "imports:\n"
+            "- from: 'team/producer'  # single\n"
+            "  import: a\n"
+            "- {from: team/producer, import: b}\n"
+            "-   from:   team/producer\n"
+            "    import: c\n"
+        )
+        path = tmp_path / "manifest.yml"
+        _ = path.write_text(text)
+        assert rewrite_import_sources(path, "team/producer", "infra/p") == 3
+        assert path.read_text() == text.replace("team/producer", "infra/p")
+
+    def test_quotes_a_destination_that_would_read_as_another_type(
+        self, tmp_path: Path
+    ) -> None:
+        path = _write(tmp_path, IMPORTS)
+        assert rewrite_import_sources(path, "team/producer", "2024") == 2
+        assert '- from: "2024"\n' in path.read_text()
+
+    def test_matches_a_non_normalized_source(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, IMPORTS)
+        assert rewrite_import_sources(path, "team/./producer/", "x", dry_run=True) == 2
+
+    def test_dry_run_leaves_file_unchanged(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, IMPORTS)
+        before = path.read_text()
+        assert rewrite_import_sources(path, "team/producer", "x", dry_run=True) == 2
+        assert path.read_text() == before
+
+    def test_no_matching_import_leaves_file_unchanged(self, tmp_path: Path) -> None:
+        path = _write(tmp_path, V1_0)
+        before = path.read_text()
+        assert rewrite_import_sources(path, "team/producer", "x") == 0
+        assert path.read_text() == before
+
+    def test_invalid_manifest_is_rejected(self, tmp_path: Path) -> None:
+        path = _write(
+            tmp_path,
+            """
+            version: "1.2"
+            metadata: {name: n}
+            imports:
+              - from: team/producer
+            """,
+        )
+        with pytest.raises(UnrewritableImportsError):
+            _ = rewrite_import_sources(path, "team/producer", "x")
+
+    def test_manifest_only_ruamel_rejects_is_unrewritable(self, tmp_path: Path) -> None:
+        # PyYAML keeps the last duplicate key, ruamel refuses it
+        path = _write(
+            tmp_path, IMPORTS.replace("metadata:", "metadata: {}\n    metadata:", 1)
+        )
+        with pytest.raises(UnrewritableImportsError):
+            _ = rewrite_import_sources(path, "team/producer", "x")
+
+    @pytest.mark.parametrize(
+        ("line", "expected"),
+        [
+            # Only ` #` starts a comment, and `,]}` end a value in flow context only
+            ("- from: team/producer#1\n  import: a\n", None),
+            ("- from: team/producer  # c\n  import: a\n", "- from: infra/p  # c\n"),
+            ("- {from: team/producer, import: a}\n", "- {from: infra/p, import: a}\n"),
+            ("- from: team/producer,x\n  import: a\n", None),
+        ],
+    )
+    def test_finds_where_the_value_ends(
+        self, tmp_path: Path, line: str, expected: str | None
+    ) -> None:
+        path = tmp_path / "manifest.yml"
+        _ = path.write_text(
+            'version: "1.2"\nmetadata:\n  name: n\n  description: d\nimports:\n' + line
+        )
+        if expected is None:
+            # Another value, so nothing to rewrite
+            assert rewrite_import_sources(path, "team/producer", "infra/p") == 0
+        else:
+            assert rewrite_import_sources(path, "team/producer", "infra/p") == 1
+            assert expected in path.read_text()
+
+    def test_import_merged_from_an_anchor_is_unrewritable(self, tmp_path: Path) -> None:
+        path = tmp_path / "manifest.yml"
+        _ = path.write_text(
+            'version: "1.2"\nmetadata:\n  name: n\n  description: d\n'
+            + "imports:\n- &base\n  from: team/producer\n  import: a\n"
+            + "- <<: *base\n  import: b\n"
+        )
+        with pytest.raises(UnrewritableImportsError):
+            _ = rewrite_import_sources(path, "team/producer", "infra/p")
+
+    def test_keeps_line_endings(self, tmp_path: Path) -> None:
+        path = tmp_path / "manifest.yml"
+        text = (
+            'version: "1.2"\r\nmetadata:\r\n  name: n\r\n  description: d\r\n'
+            + "imports:\r\n- from: team/producer\r\n  import: a\r\n"
+        )
+        _ = path.write_bytes(text.encode())
+        assert rewrite_import_sources(path, "team/producer", "infra/p") == 1
+        assert path.read_bytes() == text.replace("team/producer", "infra/p").encode()
+
+    def test_handles_cr_line_endings(self, tmp_path: Path) -> None:
+        path = tmp_path / "manifest.yml"
+        text = (
+            'version: "1.2"\rmetadata:\r  name: n\r  description: d\r'
+            + "imports:\r- from: team/producer\r  import: a\r"
+        )
+        _ = path.write_bytes(text.encode())
+        assert rewrite_import_sources(path, "team/producer", "infra/p") == 1
+        assert path.read_bytes() == text.replace("team/producer", "infra/p").encode()
+
+    def test_counts_lines_as_yaml_does(self, tmp_path: Path) -> None:
+        # U+2028 isn't a line break in YAML, `str.splitlines` would split on it
+        path = tmp_path / "manifest.yml"
+        _ = path.write_text(
+            'version: "1.2"\nmetadata:\n  name: n\n  description: "a\u2028b"\n'
+            + "imports:\n- from: team/producer\n  import: a\n"
+        )
+        assert rewrite_import_sources(path, "team/producer", "infra/p") == 1
+        assert "- from: infra/p\n" in path.read_text()
+
+    @pytest.mark.parametrize("destination", ["@team/p", "x,y", "a: b", "#x", "yes"])
+    def test_quotes_a_destination_yaml_would_misread(
+        self, tmp_path: Path, destination: str
+    ) -> None:
+        path = tmp_path / "manifest.yml"
+        _ = path.write_text(
+            'version: "1.2"\nmetadata:\n  name: n\n  description: d\nimports:\n'
+            + "- {from: team/producer, import: a}\n"
+            + "- from: team/producer\n  import: b\n"
+        )
+        assert rewrite_import_sources(path, "team/producer", destination) == 2
+        loaded = cast(
+            "dict[str, list[dict[str, str]]]", yaml.safe_load(path.read_text())
+        )
+        assert [entry["from"] for entry in loaded["imports"]] == [destination] * 2
+
+    def test_manifest_not_in_utf8_is_unreadable(self, tmp_path: Path) -> None:
+        path = tmp_path / "manifest.yml"
+        _ = path.write_bytes(b'version: "1.2"\nmetadata:\n  name: Caf\xe9\n')
+        with pytest.raises(UnreadableManifestError):
+            _ = rewrite_import_sources(path, "team/producer", "x")

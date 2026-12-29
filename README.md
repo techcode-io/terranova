@@ -39,6 +39,7 @@
 - Ability to import variables between resource group.
 - Ability to run commands across resource groups in parallel, honoring dependency order.
 - Ability to pin either Terraform or OpenTofu as the engine, per resource group.
+- Ability to move a resource group along with its backend state.
 
 ## :dart: Motivation
 
@@ -315,6 +316,57 @@ engine:
 - Manifests already at the latest version are skipped, so the command is safe to re-run.
 - Manifests older than 1.4 have no `engine` block. When at least one needs it, `migrate` asks once which one to add for all of them: `terraform` or `opentofu` (or `skip` to add none), then `system` (the default), `latest` or an exact version. Without an interactive terminal the defaults (`terraform` / `system`) are used. An existing `engine` block is never changed.
 - `--dry-run` reports what would change without writing anything.
+
+### How to move a resource group.
+
+- The backend key of a resource group is its path relative to the resources directory (`-backend-config=key=<path>`), so
+  moving the directory alone would point it at a new, empty state and `plan` would propose to create everything again.
+- `terranova mv <source> <destination> [--dry-run] [--yes]` moves the group and its state together, both paths being
+  relative to the resources directory:
+  1. It checks that `<source>` is an initialized resource group (its dependencies linked), neither nested in a group
+     nor containing one nor reached through a link, that `<destination>` doesn't exist and isn't inside a resource
+     group, and that it isn't reached through a link either. It also checks the paths terraform can't check itself:
+     the runbooks of `<source>` mustn't use a `..` path leading elsewhere from `<destination>` (seen from where they
+     run, `runbooks/<workdir>`), nor may the move break one of its links, and no other group, local module or shared
+     file may reference files inside `<source>` through a relative path (e.g. a local module source, a runbook
+     `workdir`, a dependency `source`) or a link. Then it checks that the plan of `<source>` reports no changes in any
+     workspace it has a state in (`default` if none) and, unless the group uses the default local backend (its state
+     then moves with the directory), that no state exists at the new key in any workspace, so none is ever
+     overwritten.
+     Nothing is changed until then.
+  2. It moves the files, with `git mv` when they're tracked by git (the history is kept), a plain rename otherwise, and
+     points every `imports[].from` targeting `<source>` at `<destination>`, changing nothing else in those files.
+  3. It tries the group at its new location: `init` (shared dependency links recreated for the new depth) with the
+     state still at the old key, then `plan`, which must still report no changes. Terraform resolves every path of the
+     group itself, so one the move breaks (`file("../x")`, a module `source`...) fails the trial: everything is then put
+     back as it was, and the move is refused.
+  4. It runs `init -migrate-state` with the new key, which copies the state of every workspace from the old key to the
+     new one, whatever the backend (`s3`, `gcs`, `azurerm`...).
+  5. It checks that the plan of `<destination>` still reports no changes, in those same workspaces.
+- Each workspace the group has a state in is planned as `TF_WORKSPACE=<workspace> terranova plan` would: the imports are read from the same
+  workspace of the groups imported from, which must therefore have it.
+- If the state migration or a later step fails or is interrupted, the commands restoring the previous layout are
+  printed.
+- A manifest that can't be read is skipped when looking for imports to rewrite, with a warning: update its imports by
+  hand if it points at `<source>`. One that imports from `<source>` but can't be rewritten (e.g. a duplicate key) stops
+  the move before anything changes.
+- The state at the old key is left in place: delete it once you're satisfied with the move. With the default local
+  backend there's no such copy: the only state is in the moved directory.
+- Other groups aren't planned: except for dependencies and links, their references to files inside `<source>` are
+  looked for in their text, so one computed by terraform (e.g. with `join()`) can be missed, and one in a comment stops
+  the move.
+- The scripts run by the runbooks of `<source>` aren't checked, only the manifest: update any `../` path they use by
+  hand. A reminder is shown when the group has runbooks.
+- A group whose state isn't at the key of its path (e.g. its directory was renamed by hand) is refused: run
+  `terranova init <source> --migrate-state` first.
+- A `terraform_remote_state` data source reading the state of `<source>` by its backend key isn't detected: point it at
+  the new key by hand.
+- Without `--yes`, the move is confirmed first, and terraform asks again before copying the state; `--yes` answers both,
+  for non-interactive use.
+- `--dry-run` shows the move, the backend key change and the manifests whose imports would be rewritten, without running
+  terraform or changing anything.
+- Until the move is merged, a pipeline or a teammate still applying from the old path writes to the old key: move a
+  group in a dedicated pull request, and pause the applies on that group meanwhile.
 
 ### How to manage cached engine versions.
 

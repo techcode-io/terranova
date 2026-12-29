@@ -52,57 +52,8 @@ def commit_all(path: Path, message: str) -> None:
     git.commit(message, author=("test", "test@example.com"))
 
 
-_FAKE_TERRAFORM_SCRIPT = """#!/usr/bin/env python3
-import base64
-import json
-import os
-import sys
-
-config_path = os.environ["TERRANOVA_TEST_CONFIG"]
-capture_path = os.environ["TERRANOVA_TEST_CAPTURE"]
-
-with open(capture_path, "w") as f:
-    json.dump({"argv": sys.argv[1:], "env": dict(os.environ)}, f)
-
-config: dict = {}
-if os.path.exists(config_path):
-    with open(config_path) as f:
-        config = json.load(f)
-
-# Mirror `terraform plan -out=<path>` writing a plan file, if configured.
-out_bytes_b64 = config.get("out_bytes_b64")
-if out_bytes_b64:
-    for arg in sys.argv[1:]:
-        if arg.startswith("-out="):
-            with open(arg[len("-out="):], "wb") as out_f:
-                out_f.write(base64.b64decode(out_bytes_b64))
-
-exit_code = config.get("exit_code", 0)
-
-stdout = config.get("stdout", "")
-if not stdout and "validate" in sys.argv[1:] and "-json" in sys.argv[1:]:
-    # Default terraform validate -json report, unless a test overrides stdout.
-    if exit_code == 0:
-        stdout = json.dumps(
-            {"valid": True, "error_count": 0, "warning_count": 0, "diagnostics": []}
-        )
-    else:
-        stdout = json.dumps(
-            {
-                "valid": False,
-                "error_count": 1,
-                "warning_count": 0,
-                "diagnostics": [
-                    {"severity": "error", "summary": "fake validation error"}
-                ],
-            }
-        )
-if stdout:
-    sys.stdout.write(stdout)
-sys.stdout.flush()
-
-sys.exit(exit_code)
-"""
+_FAKE_TERRAFORM_SCRIPT: Path = Path(__file__).with_name("fake_terraform.py")
+"""The fake `terraform`, copied into each test's `PATH`."""
 
 
 @pytest.fixture(autouse=True)
@@ -136,6 +87,18 @@ class FakeTerraform:
     def set_exit_code(self, code: int) -> None:
         self._update_config("exit_code", code)
 
+    def set_exit_codes(self, codes: list[int]) -> None:
+        """Exit with each of `codes` in turn, one per invocation, then `exit_code`."""
+        self._update_config("exit_codes", codes)
+
+    def set_stdouts(self, texts: list[str | None]) -> None:
+        """Print each of `texts` in turn, one per invocation (`None`: the default)."""
+        self._update_config("stdouts", texts)
+
+    def set_state_pull(self, text: str) -> None:
+        """Print `text` on `state pull`, unless `set_stdouts` says otherwise."""
+        self._update_config("state_pull", text)
+
     def set_stdout(self, text: str) -> None:
         self._update_config("stdout", text)
 
@@ -143,8 +106,13 @@ class FakeTerraform:
         """Configure the fake `-out=<path>` plan file content, base64-encoded."""
         self._update_config("out_bytes_b64", base64.b64encode(data).decode("ascii"))
 
-    def _update_config(self, key: str, value: int | str) -> None:
-        config = cast("dict[str, int | str]", json.loads(self._config_path.read_text()))
+    def _update_config(
+        self, key: str, value: int | str | list[int] | list[str | None]
+    ) -> None:
+        config = cast(
+            "dict[str, object]",
+            json.loads(self._config_path.read_text()),
+        )
         config[key] = value
         self._config_path.write_text(json.dumps(config))
 
@@ -161,6 +129,32 @@ class FakeTerraform:
         # as `TF_VAR_REGION`: look names up case-insensitively there.
         return _CaseInsensitiveEnv(env) if IS_WINDOWS else env
 
+    def _calls(self) -> list[dict[str, object]]:
+        """Every invocation recorded so far, in order."""
+        calls_path = Path(f"{self._capture_path}.calls")
+        if not calls_path.exists():
+            return []
+        return [
+            cast("dict[str, object]", json.loads(line))
+            for line in calls_path.read_text().splitlines()
+        ]
+
+    @property
+    def calls(self) -> list[tuple[list[str], Path]]:
+        """`(argv, cwd)` of every invocation so far, in order."""
+        return [
+            (cast("list[str]", call["argv"]), Path(cast("str", call["cwd"])))
+            for call in self._calls()
+        ]
+
+    @property
+    def call_workspaces(self) -> list[tuple[str, str | None]]:
+        """`(command, TF_WORKSPACE)` of every invocation so far, in order."""
+        return [
+            (cast("list[str]", call["argv"])[0], cast("str | None", call["workspace"]))
+            for call in self._calls()
+        ]
+
     @property
     def was_invoked(self) -> bool:
         return self._capture_path.exists()
@@ -175,13 +169,13 @@ def fake_terraform_bin(
     if IS_WINDOWS:
         # No shebangs on Windows: a `.cmd` shim, resolved through PATHEXT, runs the script.
         script_path = bin_dir / "terraform.py"
-        script_path.write_text(_FAKE_TERRAFORM_SCRIPT)
+        script_path.write_text(_FAKE_TERRAFORM_SCRIPT.read_text())
         (bin_dir / "terraform.cmd").write_text(
             f'@"{sys.executable}" "%~dp0terraform.py" %*\r\n'
         )
     else:
         script_path = bin_dir / "terraform"
-        script_path.write_text(_FAKE_TERRAFORM_SCRIPT)
+        script_path.write_text(_FAKE_TERRAFORM_SCRIPT.read_text())
         script_path.chmod(script_path.stat().st_mode | stat.S_IEXEC)
 
     config_path = tmp_path / "fake_terraform_config.json"

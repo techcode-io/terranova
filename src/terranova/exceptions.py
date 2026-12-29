@@ -94,6 +94,23 @@ class UnreadableManifestError(ManifestError):
         )
 
 
+class UnrewritableImportsError(ManifestError):
+    """Represents imports that point at a resource group but can't be rewritten."""
+
+    def __init__(self, path: Path, source: str) -> None:
+        """Init unrewritable imports error."""
+        super().__init__(
+            cause=(
+                f"The `imports[].from: {source}` of `{path.as_posix()}` can't be "
+                + "rewritten"
+            ),
+            resolution=(
+                "Fix the manifest (a duplicate key, a quoted value over several "
+                + "lines...), then try again."
+            ),
+        )
+
+
 class InvalidResourcesError(ExplainedError):
     """Represents an invalid resources configuration."""
 
@@ -383,4 +400,185 @@ class SelfUpdateInstallError(SelfUpdateError):
         super().__init__(
             cause=f"Unable to install terranova `{version}`: {reason}",
             resolution="Check the output above, or install the release with the install script.",
+        )
+
+
+class MoveError(ExplainedError):
+    """Represents an error moving a resource group with `terranova mv`."""
+
+
+class InvalidMovePathError(MoveError):
+    """Represents a `terranova mv` path that isn't a usable resource group path."""
+
+    def __init__(self, path: str, reason: str) -> None:
+        """Init invalid move path error."""
+        super().__init__(
+            cause=f"`{path}` {reason}",
+            resolution="Use a path relative to the resources directory, inside it.",
+        )
+
+
+class NotAResourceGroupError(MoveError):
+    """Represents a `terranova mv` source that isn't a resource group."""
+
+    def __init__(self, rel_path: str) -> None:
+        """Init not a resource group error."""
+        super().__init__(
+            cause=f"`{rel_path}` isn't a resource group (no `manifest.yml` found)",
+            resolution="Give the path of a resource group, relative to the resources directory.",
+        )
+
+
+class DestinationExistsError(MoveError):
+    """Represents a `terranova mv` destination that already exists."""
+
+    def __init__(self, rel_path: str) -> None:
+        """Init destination exists error."""
+        super().__init__(
+            cause=f"The destination `{rel_path}` already exists",
+            resolution="Choose a destination that doesn't exist yet.",
+        )
+
+
+class NestedResourceGroupError(MoveError):
+    """Represents a move that would nest resource groups, or move nested ones along."""
+
+    def __init__(self, cause: str) -> None:
+        """Init nested resource group error."""
+        super().__init__(
+            cause=cause,
+            resolution="Move resource groups one at a time, outside of any other group.",
+        )
+
+
+class UninitializedGroupError(MoveError):
+    """Represents a `terranova mv` source whose backend isn't initialized."""
+
+    def __init__(self, rel_path: str) -> None:
+        """Init uninitialized group error."""
+        super().__init__(
+            cause=f"`{rel_path}` isn't initialized, so its current backend is unknown",
+            resolution=f"Run `terranova init {rel_path}` first.",
+        )
+
+
+class PendingChangesError(MoveError):
+    """Represents a `terranova mv` source whose plan isn't a no-op."""
+
+    def __init__(self, rel_path: str, workspaces: list[str]) -> None:
+        """Init pending changes error."""
+        super().__init__(
+            cause=f"`{rel_path}` has pending changes in the workspaces "
+            + ", ".join(f"`{workspace}`" for workspace in workspaces)
+            + ", so moving it could hide them",
+            resolution=f"Apply or revert them first, until `terranova plan {rel_path}` "
+            + "reports no changes.",
+        )
+
+
+class IncompleteMoveError(MoveError):
+    """Represents a `terranova mv` that failed after the files were moved."""
+
+    def __init__(self, step: str, recovery: list[str]) -> None:
+        """Init incomplete move error."""
+        super().__init__(
+            cause=f"The move stopped while trying to {step}; the resource group is "
+            + "only partially moved",
+            resolution="Restore the previous layout with:\n    "
+            + "\n    ".join(recovery),
+        )
+
+
+class DestinationStateExistsError(MoveError):
+    """Represents a `terranova mv` destination backend key already holding a state."""
+
+    def __init__(self, rel_path: str) -> None:
+        """Init destination state exists error."""
+        super().__init__(
+            cause=f"The backend key `{rel_path}` already holds a state, which the move "
+            + "would overwrite",
+            resolution="Choose another destination, or remove that state first if it's "
+            + "really unused.",
+        )
+
+
+class BackendKeyMismatchError(MoveError):
+    """Represents a `terranova mv` source whose state isn't at the key of its path."""
+
+    def __init__(self, rel_path: str, key: str) -> None:
+        """Init backend key mismatch error."""
+        super().__init__(
+            cause=f"`{rel_path}` was initialized with the backend key `{key}`, not with "
+            + "its own path (was its directory renamed by hand?)",
+            resolution=f"If its state is at `{key}`, move it to the right key first with "
+            + f"`terranova init {rel_path} --migrate-state`, then try again.",
+        )
+
+
+class UnknownBackendError(MoveError):
+    """Represents a `terranova mv` source whose recorded backend can't be read."""
+
+    def __init__(self, record: Path) -> None:
+        """Init unknown backend error."""
+        super().__init__(
+            cause=f"The backend recorded by `init` in `{record.as_posix()}` can't be "
+            + "read, so the destination key can't be checked",
+            resolution="Run `terranova init` on the source again.",
+        )
+
+
+class ExternalReferenceError(MoveError):
+    """Represents other resource groups referencing files inside a `terranova mv` source."""
+
+    def __init__(self, rel_path: str, files: list[str]) -> None:
+        """Init external reference error."""
+        super().__init__(
+            cause=f"Paths inside `{rel_path}` are referenced from outside of it in: "
+            + ", ".join(f"`{file}`" for file in files)
+            + "; they would point at nothing once it moved",
+            resolution="Keep those files in the shared directory, linked through "
+            + "manifest `dependencies`, or remove the references before moving.",
+        )
+
+
+class BrokenAtDestinationError(MoveError):
+    """Represents a `terranova mv` refused as the group doesn't work at its destination."""
+
+    def __init__(self, rel_path: str, destination: str, reason: str) -> None:
+        """Init broken at destination error."""
+        super().__init__(
+            cause=f"`{rel_path}` doesn't work from `{destination}`: {reason}. "
+            + "Everything was put back as it was",
+            resolution="Fix the paths terraform reported above, e.g. share those files "
+            + "through manifest `dependencies` (linked again on move), or choose a "
+            + "destination where they still resolve.",
+        )
+
+
+class BrokenLinkError(MoveError):
+    """Represents symbolic links of a `terranova mv` source the move would break."""
+
+    def __init__(self, rel_path: str, links: list[str]) -> None:
+        """Init broken link error."""
+        super().__init__(
+            cause=f"`{rel_path}` has symbolic links which would be broken at the "
+            + "destination: "
+            + ", ".join(f"`{link}`" for link in links),
+            resolution="Declare them as manifest `dependencies` (linked again on move), "
+            + "or remove them before moving and create them again after.",
+        )
+
+
+class RelativeReferenceError(MoveError):
+    """Represents runbooks of a `terranova mv` source with a `..` path the move breaks."""
+
+    def __init__(self, rel_path: str, files: list[str]) -> None:
+        """Init relative reference error."""
+        super().__init__(
+            cause=f"The runbooks of `{rel_path}` reference paths outside of it with "
+            + "`../` in: "
+            + ", ".join(f"`{file}`" for file in files)
+            + "; they would point elsewhere from the destination",
+            resolution="Share those files through manifest `dependencies` (linked again "
+            + "on move), or move to a destination with the same parent directory.",
         )

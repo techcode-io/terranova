@@ -5,15 +5,17 @@ from pathlib import Path
 
 import pytest
 from click.exceptions import Exit
+from proclet import ErrorReturnCode
 
 from terranova.binds import (
     ChangeSummary,
+    Git,
     ResourceChange,
     Terraform,
     TerraformChangeError,
 )
 from terranova.exceptions import InvalidResourcesError
-from tests.conftest import FakeTerraform
+from tests.conftest import FakeTerraform, commit_all
 
 
 class TestTerraformConstruction:
@@ -144,15 +146,56 @@ class TestTerraformInit:
             no_backend=True,
             reconfigure=True,
             upgrade=True,
+            force_copy=True,
+            input=False,
         )
         argv = fake_terraform_bin.captured_argv
         assert argv[0] == "init"
+        assert "-input=false" in argv
+        assert "-force-copy" in argv
         assert "-reconfigure" in argv
         assert "-upgrade" in argv
         assert "-migrate-state" in argv
         assert "-backend=false" in argv
         assert "-backend-config=key=v" in argv
         assert "-backend-config=k2=v2" in argv
+
+
+class TestTerraformBackendProbe:
+    def test_data_dir_is_forwarded(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        data_dir = tmp_path / "data"
+        Terraform(tmp_path, plugin_cache_dir, data_dir=data_dir).init()
+        assert fake_terraform_bin.captured_env["TF_DATA_DIR"] == data_dir.as_posix()
+
+    def test_no_data_dir_by_default(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        Terraform(tmp_path, plugin_cache_dir).init()
+        assert "TF_DATA_DIR" not in fake_terraform_bin.captured_env
+
+    def test_workspaces(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        fake_terraform_bin.set_stdout("  default\n* dev\n\n")
+        assert Terraform(tmp_path, plugin_cache_dir).workspaces() == ["default", "dev"]
+        assert fake_terraform_bin.captured_argv == ["workspace", "list"]
+
+    def test_workspaces_skip_other_lines(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        fake_terraform_bin.set_stdout(
+            "\nWarning: Deprecated parameter\n\nUse another one.\n\n* default\n"
+        )
+        assert Terraform(tmp_path, plugin_cache_dir).workspaces() == ["default"]
+
+    def test_state_pull(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        fake_terraform_bin.set_stdout("{}\n")
+        assert Terraform(tmp_path, plugin_cache_dir).state_pull() == "{}"
+        assert fake_terraform_bin.captured_argv == ["state", "pull"]
 
 
 class TestTerraformValidate:
@@ -261,6 +304,37 @@ class TestTerraformPlan:
     ) -> None:
         self._plan(tmp_path, plugin_cache_dir, detailed_exitcode=True)
         assert "-detailed-exitcode" in fake_terraform_bin.captured_argv
+
+    def test_plan_with_changes_isnt_reported_as_an_error(
+        self,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        plugin_cache_dir: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        fake_terraform_bin.set_stdout(
+            '{"type":"planned_change","change":{"action":"create",'
+            + '"resource":{"addr":"x.y"}}}\n'
+        )
+        fake_terraform_bin.set_exit_code(2)
+        with pytest.raises(TerraformChangeError) as exc_info:
+            self._plan(tmp_path, plugin_cache_dir, detailed_exitcode=True)
+        assert exc_info.value.exit_code == 2
+        assert not exc_info.value.summary.has_errors
+        output = capsys.readouterr().out
+        assert "Plan: 1 to add" in output
+        assert "planned_change" not in output
+
+        # Shown in parallel too, where the group counts as failed
+        with pytest.raises(TerraformChangeError):
+            _ = Terraform(tmp_path, plugin_cache_dir).plan(
+                input=False,
+                no_color=True,
+                parallelism=None,
+                detailed_exitcode=True,
+                quiet=True,
+            )
+        assert "Plan: 1 to add" in capsys.readouterr().out
 
     def test_plan_out_path_included(
         self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
@@ -589,3 +663,33 @@ class TestTerraformOtherCommands:
     ) -> None:
         Terraform(tmp_path, plugin_cache_dir).destroy()
         assert fake_terraform_bin.captured_argv == ["destroy"]
+
+
+class TestGitMove:
+    @pytest.fixture
+    def repo(self, tmp_path: Path) -> Path:
+        (tmp_path / "group").mkdir()
+        (tmp_path / "group" / "main.tf").write_text("# tracked\n")
+        Git(tmp_path).init()
+        commit_all(tmp_path, "initial")
+        return tmp_path
+
+    def test_is_tracked(self, repo: Path) -> None:
+        (repo / "untracked").mkdir()
+        (repo / "untracked" / "main.tf").write_text("")
+        git = Git(repo)
+        assert git.is_tracked(Path("group"))
+        assert not git.is_tracked(Path("untracked"))
+
+    def test_is_tracked_outside_a_repository(self, tmp_path: Path) -> None:
+        with pytest.raises(ErrorReturnCode):
+            _ = Git(tmp_path).is_tracked(Path("."))
+
+    def test_mv_moves_untracked_files_along(self, repo: Path) -> None:
+        (repo / "group" / ".terraform").mkdir()
+        (repo / "team").mkdir()
+        Git(repo).mv(Path("group"), Path("team/group"))
+        assert not (repo / "group").exists()
+        assert (repo / "team" / "group" / "main.tf").is_file()
+        assert (repo / "team" / "group" / ".terraform").is_dir()
+        assert Git(repo).is_tracked(Path("team/group/main.tf"))

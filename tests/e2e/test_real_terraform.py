@@ -93,3 +93,47 @@ def test_full_lifecycle_with_real_terraform(conf_dir: Path) -> None:
 
     destroyed = _terranova(conf_dir, "destroy", "group", stdin="yes\n")
     assert destroyed.returncode == 0
+
+
+@pytest.mark.usefixtures("real_terraform")
+def test_mv_with_real_terraform(conf_dir: Path) -> None:
+    assert _terranova(conf_dir, "init", "group").returncode == 0
+    assert _terranova(conf_dir, "apply", "group", "--auto-approve").returncode == 0
+
+    moved = _terranova(conf_dir, "mv", "group", "team/group", "--yes")
+    assert moved.returncode == 0
+
+    group = conf_dir / "resources" / "team" / "group"
+    assert not (conf_dir / "resources" / "group").exists()
+    # Dependencies are linked again from the new depth
+    assert (group / "assets" / "greeting.tftpl").is_file()
+
+    # The state followed: nothing to create again, and outputs are still there
+    planned = _terranova(conf_dir, "plan", "team/group", "--detailed-exitcode")
+    assert planned.returncode == 0
+    shown = _terranova(conf_dir, "output", "team/group", "greeting")
+    assert shown.returncode == 0
+    assert "Hello, world!" in shown.stdout
+
+
+@pytest.mark.usefixtures("real_terraform")
+def test_mv_refused_when_terraform_breaks_at_the_destination(conf_dir: Path) -> None:
+    # A path out of the group, which doesn't resolve one level deeper
+    resources = conf_dir / "resources"
+    _ = (resources / "motd.txt").write_text("hi\n")
+    _ = (resources / "group" / "motd.tf").write_text(
+        'resource "terraform_data" "motd" {\n  input = file("../motd.txt")\n}\n'
+    )
+    assert _terranova(conf_dir, "init", "group").returncode == 0
+    assert _terranova(conf_dir, "apply", "group", "--auto-approve").returncode == 0
+
+    moved = _terranova(conf_dir, "mv", "group", "team/group", "--yes")
+    assert moved.returncode == 1
+    output = " ".join((moved.stdout + moved.stderr).replace("│", " ").split())
+    assert "doesn't work from `team/group`" in output
+
+    # Put back as it was, still on its state
+    assert (resources / "group" / "motd.tf").is_file()
+    assert not (resources / "team" / "group").exists()
+    planned = _terranova(conf_dir, "plan", "group", "--detailed-exitcode")
+    assert planned.returncode == 0
