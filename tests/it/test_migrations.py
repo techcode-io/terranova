@@ -389,10 +389,11 @@ class TestRewriteImportSources:
         path = tmp_path / "manifest.yml"
         _ = path.write_text(
             'version: "1.2"\nmetadata:\n  name: n\n  description: "a\u2028b"\n'
-            + "imports:\n- from: team/producer\n  import: a\n"
+            + "imports:\n- from: team/producer\n  import: a\n",
+            encoding="utf-8",
         )
         assert rewrite_import_sources(path, "team/producer", "infra/p") == 1
-        assert "- from: infra/p\n" in path.read_text()
+        assert "- from: infra/p\n" in path.read_text(encoding="utf-8")
 
     @pytest.mark.parametrize("destination", ["@team/p", "x,y", "a: b", "#x", "yes"])
     def test_quotes_a_destination_yaml_would_misread(

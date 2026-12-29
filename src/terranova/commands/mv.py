@@ -235,6 +235,12 @@ def _terraform_files(group_dir: Path) -> Generator[tuple[Path, str]]:
                 continue
 
 
+def _is_absolute(path: str) -> bool:
+    """Whether a `/`-separated path is absolute."""
+    # On Windows, `isabs` says no without a drive, e.g. for `/x`
+    return path.startswith("/") or os.path.isabs(path)
+
+
 def _relative_paths(text: str, whole: bool = False) -> list[str]:
     """
     The words and the quoted strings of `text` that look like relative paths
@@ -249,7 +255,7 @@ def _relative_paths(text: str, whole: bool = False) -> list[str]:
     words = cast("list[str]", _PATH_TOKEN.findall(text))
     paths = (word.replace("\\", "/") for word in [*words, *strings])
     return [
-        path for path in paths if ".." in path.split("/") and not os.path.isabs(path)
+        path for path in paths if ".." in path.split("/") and not _is_absolute(path)
     ]
 
 
@@ -314,7 +320,7 @@ def _leads_into(path: Path, real_source_dir: Path) -> bool:
     if _is_within(os.path.realpath(path), real_source_dir):
         return True
     target = os.readlink(path).replace("\\", "/")
-    return not os.path.isabs(target) and any(
+    return not _is_absolute(target) and any(
         _is_within(step, real_source_dir)
         for step in _steps(Path(os.path.realpath(path.parent)), target)
     )
@@ -451,8 +457,8 @@ def _broken_links(
                 continue
             target = os.readlink(link).replace("\\", "/")
             if (
-                _is_within(os.path.realpath(target), Path(source_root))
-                if os.path.isabs(target)
+                _is_within(os.path.realpath(link), Path(source_root))
+                if _is_absolute(target)
                 else _breaks(
                     source_root, destination_root, os.path.realpath(root), target
                 )

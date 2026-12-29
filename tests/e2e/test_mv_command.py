@@ -113,9 +113,9 @@ def conf_dir(tmp_path: Path) -> Path:
     (conf_dir / "shared").mkdir()
     (conf_dir / "shared" / "provider.tf").write_text("# provider\n")
     # Dependency links, as `init` leaves them
-    (app / "00-provider.tf").symlink_to("../../shared/provider.tf")
+    (app / "00-provider.tf").symlink_to(Path("../../shared/provider.tf"))
     (app / "nested").mkdir()
-    (app / "nested" / "00-provider.tf").symlink_to("../../../shared/provider.tf")
+    (app / "nested" / "00-provider.tf").symlink_to(Path("../../../shared/provider.tf"))
     return conf_dir
 
 
@@ -648,7 +648,7 @@ class TestMovePreflight:
         source: str,
     ) -> None:
         _ = _write_group(conf_dir, "team/inner", _PLAIN_MANIFEST)
-        (_resources(conf_dir) / link).symlink_to(target)
+        (_resources(conf_dir) / link).symlink_to(Path(target))
         result = _mv(runner, conf_dir, source, "sub/moved", "--yes")
         assert result.exit_code == 1
         output = _flat(result.output)
@@ -878,7 +878,7 @@ class TestMovePreflight:
         _ = fake_terraform_bin
         (conf_dir / "shared" / "runbooks").mkdir()
         group_dir = _resources(conf_dir) / group
-        (group_dir / "runbooks").symlink_to("../../shared/runbooks")
+        (group_dir / "runbooks").symlink_to(Path("../../shared/runbooks"))
         manifest = group_dir / "manifest.yml"
         _ = manifest.write_text(
             manifest.read_text()
@@ -1004,7 +1004,7 @@ class TestMovePreflight:
         shared = conf_dir / "shared" / "mods.tf"
         _ = shared.write_text('module "x" {\n  source = "../app/modules/x"\n}\n')
         (_resources(conf_dir) / "consumer" / "00-mods.tf").symlink_to(
-            "../../shared/mods.tf"
+            Path("../../shared/mods.tf")
         )
         result = _mv(runner, conf_dir, "app", "team/app", "--dry-run")
         assert result.exit_code == 1
@@ -1032,7 +1032,7 @@ class TestMovePreflight:
     ) -> None:
         _ = fake_terraform_bin
         if dependency.startswith("linked/"):
-            (conf_dir / "shared" / "linked").symlink_to("../resources/app")
+            (conf_dir / "shared" / "linked").symlink_to(Path("../resources/app"))
         manifest = _resources(conf_dir) / "other" / "manifest.yml"
         _ = manifest.write_text(
             manifest.read_text()
@@ -1065,7 +1065,7 @@ class TestMovePreflight:
         _ = fake_terraform_bin
         modules = _resources(conf_dir) / "consumer" / "modules"
         modules.mkdir()
-        (modules / "net").symlink_to(target)
+        (modules / "net").symlink_to(Path(target))
         result = _mv(runner, conf_dir, "app", "team/app", "--dry-run")
         assert result.exit_code == exit_code, result.output
         assert ("`consumer/modules/net`" in result.output) == bool(exit_code)
@@ -1104,7 +1104,7 @@ class TestMovePreflight:
     ) -> None:
         _ = fake_terraform_bin
         (_resources(conf_dir) / "modules").mkdir()
-        (_resources(conf_dir) / "modules" / "net").symlink_to("../app/nested")
+        (_resources(conf_dir) / "modules" / "net").symlink_to(Path("../app/nested"))
         result = _mv(runner, conf_dir, "app", "team/app", "--dry-run")
         assert result.exit_code == 1
         assert "`modules/net`" in result.output
@@ -1134,7 +1134,7 @@ class TestMovePreflight:
         _ = fake_terraform_bin
         runbooks = _resources(conf_dir) / "app" / "runbooks"
         runbooks.mkdir()
-        (runbooks / "deploy").symlink_to(target)
+        (runbooks / "deploy").symlink_to(Path(target))
         result = _mv(runner, conf_dir, "app", destination, "--dry-run")
         assert result.exit_code == exit_code, result.output
         assert ("`runbooks/deploy`" in result.output) == bool(exit_code)
@@ -1192,7 +1192,7 @@ class TestMovePreflight:
         _write_group(conf_dir, "dup", manifest)
         result = _mv(runner, conf_dir, "app", "team/app", "--yes")
         assert result.exit_code == 1
-        assert "can't be rewritten" in result.output
+        assert "can't be rewritten" in _flat(result.output)
         assert (_resources(conf_dir) / "app").is_dir()
         assert not fake_terraform_bin.was_invoked
 
@@ -1381,12 +1381,12 @@ class TestMoveTrial:
         exit_codes: list[int],
     ) -> None:
         notes = _resources(conf_dir) / "app" / "notes"
-        notes.symlink_to("../../shared")
+        notes.symlink_to(Path("../../shared"))
         fake_terraform_bin.set_exit_codes(exit_codes)
         result = _mv(runner, conf_dir, "app", "team/app", "--yes")
         assert result.exit_code == 1
         assert notes.is_symlink()
-        assert os.readlink(notes) == "../../shared"
+        assert Path(os.readlink(notes)) == Path("../../shared")
 
     def test_keeps_a_parent_directory_that_existed(
         self, runner: CliRunner, conf_dir: Path, fake_terraform_bin: FakeTerraform

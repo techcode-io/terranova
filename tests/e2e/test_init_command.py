@@ -134,7 +134,7 @@ dependencies:
         conf_dir, consumer_dir = _build_conf_dir(tmp_path, self._MANIFEST)
         _write_shared_dependency(conf_dir)
         (consumer_dir / "nested").mkdir()
-        (consumer_dir / "nested" / "00-provider.tf").symlink_to("../dangling.tf")
+        (consumer_dir / "nested" / "00-provider.tf").symlink_to(Path("../dangling.tf"))
 
         result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
         assert result.exit_code == 0, result.output
