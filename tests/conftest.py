@@ -5,11 +5,13 @@ import json
 import os
 import stat
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 from typing import cast, override
 
 import pytest
 
+from terranova import backends
 from terranova.binds import Git
 from terranova.utils import IS_WINDOWS, log
 
@@ -54,6 +56,22 @@ def commit_all(path: Path, message: str) -> None:
 
 _FAKE_TERRAFORM_SCRIPT: Path = Path(__file__).with_name("fake_terraform.py")
 """The fake `terraform`, copied into each test's `PATH`."""
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _hcl_parser_cache_file(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
+    """
+    Keep the compiled HCL grammar out of the user's home, and build it once per run.
+
+    Under `xdist`, each worker's base temp dir sits in one shared by all workers: the
+    cache goes there. Otherwise, the base temp dir may be anywhere (`--basetemp`).
+    """
+    base_temp = tmp_path_factory.getbasetemp()
+    shared_temp = base_temp.parent if "PYTEST_XDIST_WORKER" in os.environ else base_temp
+    cache_file = shared_temp / "hcl2-parser.bin"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(backends, "hcl_parser_cache_file", lambda: cache_file)
+        yield cache_file
 
 
 @pytest.fixture(autouse=True)

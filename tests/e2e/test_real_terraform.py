@@ -24,6 +24,7 @@ process handling). It only needs terraform's built-in `terraform_data`, so no pr
 is downloaded.
 """
 
+import os
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,12 @@ def _terranova(
             *args,
         ],
         input=stdin,
+        # A home of its own: terranova caches things there (e.g. the HCL grammar)
+        env={
+            **os.environ,
+            "HOME": str(conf_dir.parent / "home"),
+            "USERPROFILE": str(conf_dir.parent / "home"),
+        },
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -137,3 +144,14 @@ def test_mv_refused_when_terraform_breaks_at_the_destination(conf_dir: Path) -> 
     assert not (resources / "team" / "group").exists()
     planned = _terranova(conf_dir, "plan", "group", "--detailed-exitcode")
     assert planned.returncode == 0
+
+
+@pytest.mark.usefixtures("real_terraform")
+def test_init_with_explicit_local_backend(conf_dir: Path) -> None:
+    # Regression: a forced `-backend-config=key=...` made terraform reject this backend
+    group = conf_dir / "resources" / "group"
+    (group / "backend.tf").write_text('terraform {\n  backend "local" {}\n}\n')
+
+    result = _terranova(conf_dir, "init", "group")
+    assert result.returncode == 0
+    assert "Invalid backend configuration argument" not in result.stdout + result.stderr

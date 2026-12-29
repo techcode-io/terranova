@@ -22,13 +22,19 @@ import click
 from click.exceptions import Exit
 from proclet import ErrorReturnCode
 
+from terranova.backends import (
+    StateLocation,
+    StatePlacement,
+    detect_backend,
+    state_placement,
+)
 from terranova.commands.helpers import (
     complete_resource_path,
     mount_context,
     read_manifest,
     resource_dirs,
 )
-from terranova.exceptions import ExplainedError
+from terranova.exceptions import ExplainedError, InvalidResourcesError
 from terranova.utils import IS_WINDOWS, AppContext, log
 
 _WINDOWS_SYMLINK_HINT: Final[str] = (
@@ -50,6 +56,41 @@ def _is_inside_group(group_dir: str, rel_dir: str) -> bool:
     return directory == group or directory.startswith(group + os.sep)
 
 
+def _place_state(
+    full_path: Path, rel_path: str, placed: dict[StateLocation, str] | None
+) -> StatePlacement:
+    """
+    Give a resource group its own state in a shared backend, warning when it can't.
+
+    Raises:
+        InvalidResourcesError: if the backend can't be detected.
+    """
+    placement = state_placement(detect_backend(full_path), rel_path)
+    if placement.unplaced:
+        log.warning(
+            [
+                f"Cannot derive a state location for {rel_path} with this backend",
+                (
+                    "Set a distinct one per resource group in its backend block, or "
+                    "resource groups sharing this backend overwrite each other's state"
+                ),
+            ]
+        )
+    if placement.location and placed is not None:
+        owner = placed.setdefault(placement.location, rel_path)
+        if owner != rel_path:
+            log.warning(
+                [
+                    f"The state of {rel_path} is at the same location as {owner}",
+                    (
+                        "Set a distinct one in its backend block, or remove it "
+                        "to derive one, or they overwrite each other's state"
+                    ),
+                ]
+            )
+    return placement
+
+
 def init_resource_group(
     ctx: AppContext,
     full_path: Path,
@@ -60,17 +101,20 @@ def init_resource_group(
     upgrade: bool = False,
     force_copy: bool = False,
     backend_key: str | None = None,
+    placed: dict[StateLocation, str] | None = None,
 ) -> None:
     """
     Initialize one resource group: link its shared dependencies, then run terraform init.
 
-    The backend key is the group's path relative to the resources directory,
-    unless `backend_key` says otherwise (`terranova mv` trying a new location
-    with the state still at the old key).
+    The state location is derived from the group's path relative to the resources
+    directory, unless `backend_key` gives another path (`terranova mv` trying a new
+    location with the state still at the old one). `placed` holds the group whose
+    state is at each location so far, to warn about collisions.
     This function handles manifest and symlink errors by logging and exiting.
 
     Raises:
         ErrorReturnCode: if terraform init fails.
+        InvalidResourcesError: if the backend can't be detected.
     """
     # Ensure manifest exists and can be read
     manifest = read_manifest(full_path)
@@ -156,11 +200,13 @@ def init_resource_group(
         ctx.verbose,
         manifest=manifest,
     )
+    # The backend isn't configured at all with `no_backend`
+    placement = StatePlacement()
+    if not no_backend:
+        rel_path = Path(os.path.relpath(full_path, ctx.resources_dir)).as_posix()
+        placement = _place_state(full_path, backend_key or rel_path, placed)
     terraform.init(
-        backend_config={
-            "key": backend_key
-            or Path(os.path.relpath(full_path, ctx.resources_dir)).as_posix()
-        },
+        backend_config=placement.backend_config or None,
         migrate_state=migrate_state,
         no_backend=no_backend,
         reconfigure=reconfigure,
@@ -212,6 +258,9 @@ def init(
     # Store errors if fail_at_end
     errors = False
 
+    # Resource group whose state is at each location, to warn about collisions
+    placed: dict[StateLocation, str] = {}
+
     # Init all paths
     for full_path, rel_path in paths:
         log.action(f"Initializing: {rel_path}")
@@ -223,7 +272,13 @@ def init(
                 no_backend=no_backend,
                 reconfigure=reconfigure,
                 upgrade=upgrade,
+                placed=placed,
             )
+        except InvalidResourcesError as err:
+            log.failure(f"detect the backend of {rel_path}", err)
+            errors = True
+            if not fail_at_end:
+                break
         except ErrorReturnCode:
             errors = True
             if not fail_at_end:

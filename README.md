@@ -244,6 +244,31 @@ dependencies:
     target: 00-github-provider.tf # Where to symlink the file or directory.
 ```
 
+### How the state of each resource group is placed.
+
+- Resource groups usually share one backend, often through a shared dependency, so `terranova init` gives each one its own state location, derived from its path in the `resources` directory (e.g. `network/vpc`).
+- The backend is detected from the `backend`/`cloud` block of the resource group's `.tf`/`.tf.json` files, and the location is passed as `-backend-config`:
+
+| Backend | Derived setting |
+| --- | --- |
+| `s3`, `azurerm`, `cos`, `oss` | `key=network/vpc` |
+| `gcs` | `prefix=network/vpc` |
+| `consul` | `path=network/vpc` |
+| `pg` | `schema_name=network_vpc_<hash>` |
+| `kubernetes` | `secret_suffix=network-vpc-<hash>` |
+| none, `local` | Nothing: the state already lives in the resource group directory. A warning if a shared block sets a `path`. |
+| `cloud`, `remote` | Nothing: the workspace is selected by the `workspaces` block (or `TF_WORKSPACE`). A warning if a shared block pins a single workspace `name`. |
+| `http` | Nothing: set a distinct `address` per resource group. A warning if it's missing or comes from a shared block. |
+| Others | Nothing, and a warning: set a distinct location per resource group yourself. |
+
+- When the path isn't a valid name for the backend, it's adjusted and suffixed with a short hash of the path, so two resource groups never share a location.
+- A setting already present in the resource group's own backend block takes precedence over the derived one. One from a shared dependency doesn't, since every resource group would get it.
+- If several resource groups initialized together end up with the same state location (e.g. copies of a backend block with the same `key`), a warning names them.
+- Files are read as `terraform` does: hidden files are ignored, and a backend in an override file (`override.tf`, `*_override.tf`) replaces the original one.
+- If a file declaring a `backend`/`cloud` block can't be parsed, `init` fails for that resource group rather than guessing. Files that don't declare one aren't parsed.
+- Nothing is derived with `--no-backend`.
+- Parsing relies on a compiled HCL grammar, cached in `~/.terranova/cache` (compiled at each run without a home directory).
+
 ### How to define runbook.
 
 - In some case, we need to interact with terraform resources using specific tooling.

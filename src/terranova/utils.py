@@ -104,6 +104,10 @@ class Log(ABC):
         """Log a success."""
 
     @abstractmethod
+    def warning(self, msgs: str | list[str]) -> None:
+        """Log a warning."""
+
+    @abstractmethod
     def failure(self, msgs: str | list[str], err: Exception | None = None) -> None:
         """Log a failure."""
 
@@ -211,6 +215,15 @@ class ConsoleLog(Log):
             self.__err_console.print(renderable)
         else:
             self.__console.print(renderable)
+
+    @override
+    def warning(self, msgs: str | list[str]) -> None:
+        """Log a warning."""
+        if not isinstance(msgs, list):
+            msgs = [msgs]
+        self.__err_console.print(f"[yellow]![/yellow] {msgs[0]!s}")
+        for msg in msgs[1:]:
+            self.__err_console.print(f"  {msg!s}")
 
     @override
     def failure(self, msgs: str | list[str], err: Exception | None = None) -> None:

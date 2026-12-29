@@ -147,6 +147,7 @@ uv run poe release:post
 - **envyaml**: YAML parsing with environment variable interpolation
 - **rich**: Terminal formatting and logging
 - **mdformat**: Markdown formatting for docs
+- **python-hcl2**: Parses `.tf` files to detect the state backend (imported lazily, only by `init`)
 
 ## Important Patterns & Conventions
 

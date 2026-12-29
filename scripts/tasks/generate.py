@@ -21,11 +21,13 @@ from scripts.binds.pyinstaller import PyInstaller
 
 SPEC_PATH: Final[Path] = Path("terranova.spec")
 DISTRIBUTIONS_TARBALL_PATH: Final[Path] = Path("distributions") / "tarball"
+# e.g. `hcl2` loads its grammar from a file next to its modules
+HOOKS_PATH: Final[Path] = DISTRIBUTIONS_TARBALL_PATH / "hooks"
 
 
 def run() -> None:
     """Generate PyInstaller configuration with included data files."""
     add_data = (("src/terranova/templates/", "terranova/templates/"),)
     for system in ("macOS", "linux", "windows"):
-        PyInstaller().generate(add_data=add_data)
+        PyInstaller().generate(add_data=add_data, hooks_dirs=(HOOKS_PATH.as_posix(),))
         SPEC_PATH.rename(DISTRIBUTIONS_TARBALL_PATH / f"terranova.{system}.spec")
