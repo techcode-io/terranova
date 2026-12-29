@@ -249,6 +249,30 @@ class TestDetectBackend:
         _write(tmp_path, override, content)
         assert detect_backend(tmp_path) == BackendBlock("local")
 
+    @pytest.mark.parametrize("name", ["backend.tofu", "backend.tofu.json"])
+    def test_tofu_files_are_read_by_opentofu_only(
+        self, tmp_path: Path, name: str
+    ) -> None:
+        content = 'terraform { backend "gcs" { bucket = "b" } }'
+        if name.endswith(".json"):
+            content = '{"terraform": {"backend": {"gcs": {"bucket": "b"}}}}'
+        _write(tmp_path, name, content)
+        assert detect_backend(tmp_path) is None
+        assert detect_backend(tmp_path, "opentofu") == _GCS
+
+    def test_tofu_file_hides_the_tf_one_of_the_same_name(self, tmp_path: Path) -> None:
+        _write(tmp_path, "backend.tf", 'terraform { backend "s3" {} }')
+        _write(tmp_path, "backend.tofu", 'terraform { backend "gcs" { bucket = "b" } }')
+        assert detect_backend(tmp_path) == BackendBlock("s3")
+        assert detect_backend(tmp_path, "opentofu") == _GCS
+
+    def test_tofu_override_file_replaces_backend(self, tmp_path: Path) -> None:
+        _write(tmp_path, "main.tf", 'terraform { backend "s3" {} }')
+        _write(
+            tmp_path, "x_override.tofu", 'terraform { backend "gcs" { bucket = "b" } }'
+        )
+        assert detect_backend(tmp_path, "opentofu") == _GCS
+
     def test_override_file_without_backend_keeps_it(self, tmp_path: Path) -> None:
         _write(tmp_path, "backend.tf", 'terraform {\n  backend "s3" {}\n}\n')
         _write(tmp_path, "override.tf", 'terraform {\n  required_version = "1"\n}\n')

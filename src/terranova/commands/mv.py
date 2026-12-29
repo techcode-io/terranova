@@ -17,21 +17,26 @@
 """
 `terranova mv`: move a resource group and migrate its backend state.
 
-The backend key of a group is its path relative to the resources directory
-(see `terranova init`), so moving the files alone would point the group at a
-new, empty state. The move runs in steps:
+The state location of a group in its backend (the `key` in `s3`, the `prefix` in
+`gcs`...) is derived from its path relative to the resources directory (see
+`terranova init`), so moving the files alone would point the group at a new, empty
+state. The move runs in steps:
 
 1. pre-flight checks on both paths, then `plan` must report no changes;
 2. the files move (`git mv` when tracked, a plain rename otherwise), and every
    `imports[].from` pointing at the old path is rewritten;
-3. a trial: `init` at the new location with the old key, then `plan` must still
+3. a trial: `init` at the new path with the old state location, then `plan` must still
    report no changes. Terraform resolves every path itself, so a broken one
    (`file("../x")`, a module `source`...) fails it: everything is put back;
-4. `init -migrate-state` with the new key copies the state, in every workspace;
-5. `plan` at the new key must still report no changes.
+4. `init -migrate-state` with the new location copies the state, in every workspace;
+5. `plan` at the new location must still report no changes.
+
+When the location doesn't depend on the path (set in the backend block, selected by a
+workspace, or a local state moving with the files), the trial is the final setup:
+steps 4 and 5 are skipped.
 
 A failure after step 3 prints the commands restoring the previous layout.
-The state at the old key is never deleted.
+The state at the old location is never deleted.
 """
 
 import json
@@ -51,6 +56,12 @@ import yaml
 from click.exceptions import Exit
 from proclet import ErrorReturnCode
 
+from terranova.backends import (
+    StatePlacement,
+    detect_backend,
+    location_attribute,
+    state_placement,
+)
 from terranova.binds import Git, Terraform, TerraformChangeError
 from terranova.commands.helpers import (
     complete_resource_path,
@@ -67,6 +78,7 @@ from terranova.exceptions import (
     ExternalReferenceError,
     IncompleteMoveError,
     InvalidMovePathError,
+    InvalidResourcesError,
     ManifestError,
     MoveError,
     NestedResourceGroupError,
@@ -129,8 +141,15 @@ class _Move:
     source_dir: Path
     destination_dir: Path
     use_git: bool
+    source_placement: StatePlacement = field(default_factory=StatePlacement)
+    destination_placement: StatePlacement = field(default_factory=StatePlacement)
     has_runbooks: bool = False
     importers: tuple[_Importer, ...] = ()
+
+    @property
+    def relocates_state(self) -> bool:
+        """Whether the state location is derived from the path, so changes with it."""
+        return bool(self.destination_placement.backend_config)
 
 
 @dataclass
@@ -139,7 +158,7 @@ class _Progress:
 
     moved: bool = False
     copied: bool = False
-    """Whether the state may be at both backend keys (never with a local backend)."""
+    """Whether the state may be at both locations (never with a local backend)."""
     created: list[Path] = field(default_factory=list)
     """The parent directories created for the destination, deepest first."""
 
@@ -150,6 +169,14 @@ class _Progress:
     rewritten: list[Path] = field(default_factory=list)
     originals: dict[Path, bytes] = field(default_factory=dict)
     """The content of each rewritten manifest, before the move."""
+
+
+def _location(placement: StatePlacement) -> str:
+    """A derived state location for messages, e.g. "key `team/app`"."""
+    return ", ".join(
+        f"{attribute} `{value}`"
+        for attribute, value in placement.backend_config.items()
+    )
 
 
 def _rel_path(raw: str) -> str:
@@ -589,6 +616,7 @@ def _prepare(
     Raises:
         MoveError: the move isn't possible.
         ManifestError: a manifest can't be read to look for imports.
+        InvalidResourcesError: the backend can't be detected.
     """
     source = _rel_path(source_arg)
     destination = _rel_path(destination_arg)
@@ -611,8 +639,8 @@ def _prepare(
         raise InvalidMovePathError(destination, f"is inside the source `{source}`")
     if destination_dir.exists() or destination_dir.is_symlink():
         raise DestinationExistsError(destination)
-    # Commands don't follow links: they would find the group, so its backend key,
-    # at the real path only
+    # Commands don't follow links: they would find the group, so its state
+    # location, at the real path only
     _refuse_link(resources_dir, destination)
     for parent in PurePosixPath(destination).parents:
         if (resources_dir / parent / Constants.MANIFEST_FILE_NAME).is_file():
@@ -693,12 +721,18 @@ def _prepare(
             manifest_file = destination_dir / Constants.MANIFEST_FILE_NAME
         importers.append(_Importer(rel_path, manifest_file, entries))
 
+    # The same files declare it once moved, so it's only detected here
+    backend = detect_backend(
+        source_dir, manifest.engine.name if manifest.engine else "terraform"
+    )
     return _Move(
         source=source,
         destination=destination,
         source_dir=source_dir,
         destination_dir=destination_dir,
         use_git=_is_git_tracked(resources_dir, source),
+        source_placement=state_placement(backend, source),
+        destination_placement=state_placement(backend, destination),
         has_runbooks=bool(manifest.runbooks),
         importers=tuple(importers),
     )
@@ -710,13 +744,23 @@ def _describe(move: _Move, dry_run: bool) -> None:
     tool = "git mv" if move.use_git else "rename"
     log.action(f"{prefix}move: {move.source} -> {move.destination} ({tool})")
     log.action(
-        f"{prefix}check the plan at `{move.destination}` before migrating the state, "
-        + "putting everything back if it fails"
+        f"{prefix}check the plan at `{move.destination}`"
+        + (" before migrating the state" if move.relocates_state else "")
+        + ", putting everything back if it fails"
     )
-    log.action(
-        f"{prefix}migrate the backend state: key `{move.source}` -> "
-        + f"`{move.destination}`"
-    )
+    if move.relocates_state:
+        log.action(
+            f"{prefix}migrate the backend state: {_location(move.source_placement)} -> "
+            + ", ".join(
+                f"`{value}`"
+                for value in move.destination_placement.backend_config.values()
+            )
+        )
+    else:
+        log.action(
+            f"{prefix}not migrate the state: its location in the backend isn't derived "
+            + "from the path"
+        )
     for importer in move.importers:
         plural = "entry" if importer.entries == 1 else "entries"
         log.action(
@@ -843,20 +887,19 @@ def _data_dir(group_dir: Path) -> Path:
     return group_dir / (os.environ.get("TF_DATA_DIR") or _TERRAFORM_DATA_DIR)
 
 
-def _backend_record(source_dir: Path) -> tuple[str, str | None]:
+def _backend_record(source_dir: Path) -> tuple[str, dict[str, object]]:
     """
-    Backend type and key recorded by `init` in the data dir of the group.
+    Backend type and settings recorded by `init` in the data dir of the group.
 
     With no record, the group uses the default local backend: a configured one
-    can't be planned before `init` records it, and the source was planned. Not
-    every backend has a key.
+    can't be planned before `init` records it, and the source was planned.
 
     Raises:
         UnknownBackendError: the record exists but can't be understood.
     """
     record = _data_dir(source_dir) / "terraform.tfstate"
     if not record.exists():
-        return "local", None
+        return "local", {}
     try:
         raw = cast("object", json.loads(record.read_text(encoding="utf-8")))
     except (OSError, ValueError) as err:
@@ -865,19 +908,40 @@ def _backend_record(source_dir: Path) -> tuple[str, str | None]:
         cast("dict[str, object]", raw).get("backend") if isinstance(raw, dict) else None
     )
     if backend is None:
-        return "local", None
+        return "local", {}
     if not isinstance(backend, dict):
         raise UnknownBackendError(record)
     fields = cast("dict[str, object]", backend)
     backend_type, config = fields.get("type"), fields.get("config")
     if not isinstance(backend_type, str):
         raise UnknownBackendError(record)
-    key = (
-        cast("dict[str, object]", config).get("key")
-        if isinstance(config, dict)
-        else None
+    return backend_type, (
+        cast("dict[str, object]", config) if isinstance(config, dict) else {}
     )
-    return backend_type, key if isinstance(key, str) else None
+
+
+def _check_state_location(
+    move: _Move, backend_type: str, config: dict[str, object]
+) -> None:
+    """
+    Check that the state is where `init` places it, derived or set in the block.
+
+    The trial and the way back both rely on it: otherwise, they would point the
+    group at an empty state.
+
+    Raises:
+        BackendKeyMismatchError: it's recorded elsewhere.
+    """
+    attribute = location_attribute(backend_type)
+    location = move.source_placement.location
+    if attribute is None or location is None:
+        return
+    recorded, expected = config.get(attribute), dict(location[1]).get(attribute)
+    # OpenTofu accepts variables there: their value isn't known here
+    if not isinstance(recorded, str) or expected is None or "${" in expected:
+        return
+    if recorded != expected:
+        raise BackendKeyMismatchError(move.source, attribute, recorded, expected)
 
 
 def _holds_state(pulled: str) -> bool:
@@ -915,10 +979,10 @@ def _restored(path: Path, content: bytes | None) -> Generator[None]:
 
 def _destination_has_state(ctx: AppContext, move: _Move) -> bool:
     """
-    Whether the destination backend key already holds a state, in any workspace.
+    Whether the destination location already holds a state, in any workspace.
 
-    The group's configuration is initialized with the new key in a throwaway
-    data dir, so its own `.terraform` keeps pointing at the current key.
+    The group's configuration is initialized with the new location in a throwaway
+    data dir, so its own `.terraform` keeps pointing at the current one.
 
     Raises:
         ErrorReturnCode: terraform failed to read the backend.
@@ -942,12 +1006,14 @@ def _destination_has_state(ctx: AppContext, move: _Move) -> bool:
             )
 
         # `-reconfigure` so that a stray local state in the group isn't offered
-        # for migration to the destination key, `-input=false` to never prompt
+        # for migration to the destination, `-input=false` to never prompt
         mount().init(
-            backend_config={"key": move.destination}, reconfigure=True, input=False
+            backend_config=move.destination_placement.backend_config,
+            reconfigure=True,
+            input=False,
         )
         # Some backends (`pg`, `consul`, `remote`...) list the workspaces of the
-        # whole backend, not of the key: look at the state of each of them
+        # whole backend, not of the location: look at the state of each of them
         for workspace in mount().workspaces() or ["default"]:
             with _selected_workspace(workspace):
                 if _holds_state(mount().state_pull()):
@@ -978,13 +1044,15 @@ def _recovery(ctx: AppContext, move: _Move, progress: _Progress) -> list[str]:
                 for directory in progress.created
             )
             commands.append(f"rmdir {parents}")
-    # The state at the old key is untouched: point the group back at it
-    commands.append(f"terranova --conf-dir {conf_dir} init {source} --reconfigure")
+    # The state at the old location is untouched: point the group back at it. When
+    # it never changed, the option isn't needed (and `cloud` rejects it).
+    option = " --reconfigure" if move.relocates_state else ""
+    commands.append(f"terranova --conf-dir {conf_dir} init {source}{option}")
     if progress.copied:
-        # Otherwise a new attempt is refused, the key holding a state
+        # Otherwise a new attempt is refused, the location holding a state
         commands.append(
-            "# before moving again, delete the state copied at the backend key "
-            + f"`{move.destination}`, in every workspace"
+            "# before moving again, delete the state copied at the backend "
+            + f"{_location(move.destination_placement)}, in every workspace"
         )
     return commands
 
@@ -1042,7 +1110,7 @@ def _rewrite_imports(move: _Move, progress: _Progress) -> None:
 def _trial(ctx: AppContext, move: _Move, workspaces: list[str]) -> str | None:
     """
     Initialize and plan the group at its destination, with the state still at
-    the old key: terraform resolves every path, so a broken one fails.
+    the old location: terraform resolves every path, so a broken one fails.
 
     Returns:
         why the group doesn't work there, `None` if it does.
@@ -1052,8 +1120,13 @@ def _trial(ctx: AppContext, move: _Move, workspaces: list[str]) -> str | None:
         click.Abort, KeyboardInterrupt: interrupted.
     """
     try:
-        log.action(f"Trying: {move.destination}, with the backend key `{move.source}`")
-        init_resource_group(ctx, move.destination_dir, backend_key=move.source)
+        location = (
+            f"the backend {_location(move.source_placement)}"
+            if move.relocates_state
+            else "the same state"
+        )
+        log.action(f"Trying: {move.destination}, with {location}")
+        init_resource_group(ctx, move.destination_dir, placement=move.source_placement)
         changed = _workspaces_with_changes(
             ctx, move.destination_dir, move.destination, workspaces
         )
@@ -1088,7 +1161,7 @@ def _put_back(ctx: AppContext, move: _Move, progress: _Progress) -> None:
     _remove_created(progress)
     try:
         # The dependency links again for the previous depth
-        init_resource_group(ctx, move.source_dir)
+        init_resource_group(ctx, move.source_dir, placement=move.source_placement)
     finally:
         for name, (target, is_directory) in progress.links.items():
             link = move.source_dir / name
@@ -1163,14 +1236,22 @@ def _execute(
             raise incomplete(step) from err
         log.fatal(f"move `{move.source}` to `{move.destination}`", refusal)
 
+    if not move.relocates_state:
+        # The trial left the group initialized, and planned, on its final state
+        return
+
     step = "migrate the backend state"
     try:
         log.action(f"Migrating the backend state: {move.source} -> {move.destination}")
-        # Terraform knows the old key from the trial, so the new one with
+        # Terraform knows the old location from the trial, so the new one with
         # `-migrate-state` copies the state, whatever the backend.
         progress.copied = remote
         init_resource_group(
-            ctx, move.destination_dir, migrate_state=True, force_copy=yes
+            ctx,
+            move.destination_dir,
+            migrate_state=True,
+            force_copy=yes,
+            placement=move.destination_placement,
         )
 
         step = "verify the plan at the new location"
@@ -1199,8 +1280,8 @@ def _run(ctx: AppContext, move: _Move, yes: bool) -> bool:
     Check the move with terraform, confirm it, then execute it.
 
     Returns:
-        whether the state was copied between backend keys, the previous one being
-        left in place: a local state moves with the directory instead.
+        whether the state was copied between backend locations, the previous one
+        being left in place: a local state moves with the directory instead.
     """
     log.action(f"Checking pending changes: {move.source}")
     try:
@@ -1224,30 +1305,31 @@ def _run(ctx: AppContext, move: _Move, yes: bool) -> bool:
         )
 
     try:
-        backend_type, key = _backend_record(move.source_dir)
-        # The trial and the way back both rely on the state being at that key:
-        # with another one, they would point the group at an empty state
-        if key is not None and key != move.source:
-            raise BackendKeyMismatchError(move.source, key)
+        backend_type, config = _backend_record(move.source_dir)
+        _check_state_location(move, backend_type, config)
     except MoveError as err:
         log.fatal(f"move `{move.source}` to `{move.destination}`", err)
-    # The default local backend keeps the state in the moved directory itself
-    remote = backend_type != "local"
+    # The default local backend keeps the state in the moved directory itself, and a
+    # location which isn't derived from the path stays: the state found there would
+    # be the group's own
+    remote = backend_type != "local" and move.relocates_state
     if remote:
-        log.action(f"Checking the destination backend key: {move.destination}")
+        destination = _location(move.destination_placement)
+        log.action(f"Checking the destination backend {destination}")
         try:
             occupied = _destination_has_state(ctx, move)
         except ErrorReturnCode as err:
-            log.fatal(f"check the backend key `{move.destination}`", err)
+            log.fatal(f"check the backend {destination}", err)
         if occupied:
             log.fatal(
                 f"move `{move.source}` to `{move.destination}`",
-                DestinationStateExistsError(move.destination),
+                DestinationStateExistsError(destination),
             )
 
     if not yes:
         _ = click.confirm(
-            f"Move `{move.source}` to `{move.destination}` and migrate its state?",
+            f"Move `{move.source}` to `{move.destination}`"
+            + (" and migrate its state?" if move.relocates_state else "?"),
             abort=True,
         )
 
@@ -1260,7 +1342,7 @@ def _run(ctx: AppContext, move: _Move, yes: bool) -> bool:
 @click.argument("destination", type=str)
 @click.option(
     "--dry-run",
-    help="Report the move, the backend key change and the imports to rewrite "
+    help="Report the move, the state location change and the imports to rewrite "
     + "without changing anything.",
     is_flag=True,
     default=False,
@@ -1279,7 +1361,7 @@ def mv(
     """Move a resource group and migrate its backend state to the new path."""
     try:
         move = _prepare(ctx.resources_dir, ctx.shared_dir, source, destination)
-    except (MoveError, ManifestError) as err:
+    except (MoveError, ManifestError, InvalidResourcesError) as err:
         log.fatal(f"move `{source}` to `{destination}`", err)
 
     _describe(move, dry_run)
@@ -1294,6 +1376,6 @@ def mv(
     log.success(f"move `{move.source}` to `{move.destination}`")
     if copied:
         log.action(
-            f"The previous state at backend key `{move.source}` was left in place: "
+            f"The previous state at backend {_location(move.source_placement)} was left in place: "
             + "delete it once you're satisfied with the move."
         )

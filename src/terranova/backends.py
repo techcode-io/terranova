@@ -130,6 +130,13 @@ _NAME_ATTRIBUTES: Final[dict[str, tuple[str, _Name]]] = {
 _WORKSPACE_BACKENDS: Final[frozenset[str]] = frozenset({CLOUD_BACKEND, "remote"})
 
 
+def location_attribute(backend_type: str) -> str | None:
+    """The setting deriving a state location in this backend, if there's one."""
+    if backend_type in _NAME_ATTRIBUTES:
+        return _NAME_ATTRIBUTES[backend_type][0]
+    return _PATH_ATTRIBUTES.get(backend_type)
+
+
 def state_placement(backend: BackendBlock | None, rel_path: str) -> StatePlacement:
     """
     Compute where the state of the resource group at `rel_path` goes in `backend`.
@@ -169,12 +176,15 @@ def state_placement(backend: BackendBlock | None, rel_path: str) -> StatePlaceme
     )
 
 
-def detect_backend(work_dir: Path) -> BackendBlock | None:
+def detect_backend(
+    work_dir: Path, engine_name: str = "terraform"
+) -> BackendBlock | None:
     """
     Detect the backend configured by the `.tf`/`.tf.json` files of `work_dir`.
 
-    Files are considered as terraform does: hidden ones are ignored, and a backend
-    declared in an override file replaces the original one entirely.
+    Files are considered as the engine does: hidden ones are ignored, and a backend
+    declared in an override file replaces the original one entirely. `opentofu` also
+    reads `.tofu`/`.tofu.json` files, each hiding the `.tf` one of the same name.
 
     Raises:
         InvalidResourcesError: if a file that may declare the backend can't be parsed,
@@ -183,9 +193,12 @@ def detect_backend(work_dir: Path) -> BackendBlock | None:
     files = [
         file
         for file in sorted([*work_dir.glob("*.tf"), *work_dir.glob("*.tf.json")])
-        # `pathlib` matches hidden files, terraform ignores them
-        if not file.name.startswith(".")
+        if engine_name != "opentofu" or not _tofu_counterpart(file).exists()
     ]
+    if engine_name == "opentofu":
+        files += sorted([*work_dir.glob("*.tofu"), *work_dir.glob("*.tofu.json")])
+    # `pathlib` matches hidden files, terraform ignores them
+    files = [file for file in files if not file.name.startswith(".")]
     backend = next(
         (
             found
@@ -201,9 +214,14 @@ def detect_backend(work_dir: Path) -> BackendBlock | None:
     return backend
 
 
+def _tofu_counterpart(file: Path) -> Path:
+    """The file `opentofu` reads instead of a `.tf`/`.tf.json` one, if it exists."""
+    return file.with_name(re.sub(r"\.tf(\.json)?$", r".tofu\1", file.name))
+
+
 def _is_override(file: Path) -> bool:
     """Whether `file` is an override file (`override.tf`, `*_override.tf`...)."""
-    stem = file.name.removesuffix(".json").removesuffix(".tf")
+    stem = file.name.removesuffix(".json").removesuffix(".tf").removesuffix(".tofu")
     return stem == "override" or stem.endswith("_override")
 
 
@@ -257,7 +275,7 @@ def _parse(file: Path, content: str) -> JsonValue:
     Raises:
         ValueError: if the file isn't valid.
     """
-    if file.name.endswith(".tf.json"):
+    if file.name.endswith(".json"):
         return cast(JsonValue, json.loads(content))
 
     # Imported lazily: it takes a while, and only `init` needs it

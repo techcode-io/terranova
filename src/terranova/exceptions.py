@@ -490,12 +490,12 @@ class IncompleteMoveError(MoveError):
 
 
 class DestinationStateExistsError(MoveError):
-    """Represents a `terranova mv` destination backend key already holding a state."""
+    """Represents a `terranova mv` destination location already holding a state."""
 
-    def __init__(self, rel_path: str) -> None:
-        """Init destination state exists error."""
+    def __init__(self, location: str) -> None:
+        """Init destination state exists error (`location` as in "key `a/b`")."""
         super().__init__(
-            cause=f"The backend key `{rel_path}` already holds a state, which the move "
+            cause=f"The backend {location} already holds a state, which the move "
             + "would overwrite",
             resolution="Choose another destination, or remove that state first if it's "
             + "really unused.",
@@ -503,14 +503,15 @@ class DestinationStateExistsError(MoveError):
 
 
 class BackendKeyMismatchError(MoveError):
-    """Represents a `terranova mv` source whose state isn't at the key of its path."""
+    """Represents a `terranova mv` source whose state isn't where `init` places it."""
 
-    def __init__(self, rel_path: str, key: str) -> None:
+    def __init__(self, rel_path: str, attribute: str, key: str, expected: str) -> None:
         """Init backend key mismatch error."""
         super().__init__(
-            cause=f"`{rel_path}` was initialized with the backend key `{key}`, not with "
-            + "its own path (was its directory renamed by hand?)",
-            resolution=f"If its state is at `{key}`, move it to the right key first with "
+            cause=f"`{rel_path}` was initialized with the backend {attribute} "
+            + f"`{key}`, not with `{expected}` (was its directory renamed by hand, or "
+            + "its backend block changed?)",
+            resolution=f"If its state is at `{key}`, move it to `{expected}` first with "
             + f"`terranova init {rel_path} --migrate-state`, then try again.",
         )
 
@@ -522,7 +523,7 @@ class UnknownBackendError(MoveError):
         """Init unknown backend error."""
         super().__init__(
             cause=f"The backend recorded by `init` in `{record.as_posix()}` can't be "
-            + "read, so the destination key can't be checked",
+            + "read, so the state location can't be checked",
             resolution="Run `terranova init` on the source again.",
         )
 

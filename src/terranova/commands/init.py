@@ -57,7 +57,10 @@ def _is_inside_group(group_dir: str, rel_dir: str) -> bool:
 
 
 def _place_state(
-    full_path: Path, rel_path: str, placed: dict[StateLocation, str] | None
+    full_path: Path,
+    rel_path: str,
+    engine_name: str,
+    placed: dict[StateLocation, str] | None,
 ) -> StatePlacement:
     """
     Give a resource group its own state in a shared backend, warning when it can't.
@@ -65,7 +68,7 @@ def _place_state(
     Raises:
         InvalidResourcesError: if the backend can't be detected.
     """
-    placement = state_placement(detect_backend(full_path), rel_path)
+    placement = state_placement(detect_backend(full_path, engine_name), rel_path)
     if placement.unplaced:
         log.warning(
             [
@@ -100,16 +103,16 @@ def init_resource_group(
     reconfigure: bool = False,
     upgrade: bool = False,
     force_copy: bool = False,
-    backend_key: str | None = None,
+    placement: StatePlacement | None = None,
     placed: dict[StateLocation, str] | None = None,
 ) -> None:
     """
     Initialize one resource group: link its shared dependencies, then run terraform init.
 
     The state location is derived from the group's path relative to the resources
-    directory, unless `backend_key` gives another path (`terranova mv` trying a new
-    location with the state still at the old one). `placed` holds the group whose
-    state is at each location so far, to warn about collisions.
+    directory, unless `placement` is given (`terranova mv` trying a new location with
+    the state still at the old one). `placed` holds the group whose state is at each
+    location so far, to warn about collisions.
     This function handles manifest and symlink errors by logging and exiting.
 
     Raises:
@@ -201,10 +204,16 @@ def init_resource_group(
         manifest=manifest,
     )
     # The backend isn't configured at all with `no_backend`
-    placement = StatePlacement()
-    if not no_backend:
+    if no_backend:
+        placement = StatePlacement()
+    elif placement is None:
         rel_path = Path(os.path.relpath(full_path, ctx.resources_dir)).as_posix()
-        placement = _place_state(full_path, backend_key or rel_path, placed)
+        placement = _place_state(
+            full_path,
+            rel_path,
+            manifest.engine.name if manifest.engine else "terraform",
+            placed,
+        )
     terraform.init(
         backend_config=placement.backend_config or None,
         migrate_state=migrate_state,
