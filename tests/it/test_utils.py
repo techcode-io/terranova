@@ -103,6 +103,22 @@ class TestConsoleLog:
         out = capsys.readouterr().err
         assert "Traceback" in out
 
+    def test_failure_debug_enabled_outside_of_an_except_block(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        log.configure(debug=True)
+        log.failure("do thing", ExplainedError("the cause", "the resolution"))
+        out = capsys.readouterr().err
+        assert "Cause: the cause" in out
+        assert "Resolution: the resolution" in out
+
+    def test_failure_never_wraps_a_command_to_paste(
+        self, capsys: pytest.CaptureFixture[str]
+    ) -> None:
+        command = "git mv " + "a" * 100 + " " + "b" * 100
+        log.failure("do thing", ExplainedError("the cause", f"Run:\n    {command}"))
+        assert f"    {command}\n" in capsys.readouterr().err
+
     def test_failure_debug_disabled_does_not_print_traceback(
         self, capsys: pytest.CaptureFixture[str]
     ) -> None:

@@ -439,8 +439,13 @@ def mount_context(
     verbose: bool = False,
     manifest: ResourcesManifest | None = None,
     import_vars: bool = False,
+    data_dir: Path | None = None,
 ) -> Terraform:
-    """Mount the terraform context by importing variables if needed."""
+    """
+    Mount the terraform context by importing variables if needed.
+
+    `data_dir` replaces the group's `.terraform`, see `Terraform`.
+    """
     # Ensure manifest exists and can be read
     if not manifest:
         manifest = read_manifest(full_path)
@@ -467,7 +472,13 @@ def mount_context(
     except EngineError as err:
         log.fatal(f"resolve {engine_name} engine", err)
     return Terraform(
-        full_path, plugin_cache_dir, variables, verbose, binary, engine_name
+        full_path,
+        plugin_cache_dir,
+        variables,
+        verbose,
+        binary,
+        engine_name,
+        data_dir=data_dir,
     )
 
 

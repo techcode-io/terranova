@@ -3,6 +3,7 @@ import textwrap
 from pathlib import Path
 from typing import Final
 
+import pytest
 from click.testing import CliRunner
 
 from terranova.cli import main
@@ -91,6 +92,89 @@ class TestInitSymlinks:
         assert result.exit_code == 0
         assert not existing_file.is_symlink()
         assert existing_file.read_text() == "pre-existing regular file"
+
+
+class TestInitNestedSymlinks:
+    _MANIFEST: Final[str] = """
+version: "1.0"
+metadata:
+  name: Consumer
+  description: Nested dependency targets
+dependencies:
+  - source: shared_x
+    target: linked
+  - source: shared_x/main.tf
+    target: nested/00-provider.tf
+  - source: shared_x/main.tf
+    target: linked/extra.tf
+"""
+
+    def test_the_first_dependency_wins_a_shared_target(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _ = fake_terraform_bin
+        manifest = self._MANIFEST + (
+            "  - source: other.tf\n    target: nested/00-provider.tf\n"
+        )
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, manifest)
+        _write_shared_dependency(conf_dir)
+        _ = (conf_dir / "shared" / "other.tf").write_text("# other\n")
+        # Running it again must not switch either
+        for _run in range(2):
+            result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+            assert result.exit_code == 0, result.output
+            link = consumer_dir / "nested" / "00-provider.tf"
+            shared = conf_dir / "shared" / "shared_x" / "main.tf"
+            assert link.resolve() == shared.resolve()
+
+    def test_replaces_an_outdated_nested_link(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _ = fake_terraform_bin
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, self._MANIFEST)
+        _write_shared_dependency(conf_dir)
+        (consumer_dir / "nested").mkdir()
+        (consumer_dir / "nested" / "00-provider.tf").symlink_to(Path("../dangling.tf"))
+
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0, result.output
+        link = consumer_dir / "nested" / "00-provider.tf"
+        assert (
+            link.resolve() == (conf_dir / "shared" / "shared_x" / "main.tf").resolve()
+        )
+
+    def test_never_replaces_a_link_inside_a_linked_directory(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _ = fake_terraform_bin
+        conf_dir, _ = _build_conf_dir(tmp_path, self._MANIFEST)
+        _write_shared_dependency(conf_dir)
+        # Reached through the `linked` dir link: it belongs to the shared dir
+        shared_link = conf_dir / "shared" / "shared_x" / "extra.tf"
+        shared_link.symlink_to("kept-as-is")
+
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0, result.output
+        assert os.readlink(shared_link) == "kept-as-is"
+
+    def test_never_replaces_a_link_inside_a_linked_directory_from_a_relative_conf_dir(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        # `init` changes to the group's directory: `conf` must not be read from there
+        _ = fake_terraform_bin
+        conf_dir, _ = _build_conf_dir(tmp_path, self._MANIFEST)
+        _write_shared_dependency(conf_dir)
+        shared_link = conf_dir / "shared" / "shared_x" / "extra.tf"
+        shared_link.symlink_to("kept-as-is")
+        monkeypatch.chdir(tmp_path)
+
+        result = runner.invoke(main, args=["--conf-dir", "conf", "init"])
+        assert result.exit_code == 0, result.output
+        assert os.readlink(shared_link) == "kept-as-is"
 
 
 class TestInitDirCleanup:

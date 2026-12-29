@@ -61,7 +61,7 @@ def temp_file(prefix: str = "terranova-", content: bytes = b"") -> Generator[Pat
         yield Path(file.name)
 
 
-def write_atomic(path: Path, content: str) -> None:
+def write_atomic(path: Path, content: str, newline: str | None = None) -> None:
     """
     Replace an existing file with `content` atomically, keeping its permissions.
 
@@ -71,10 +71,11 @@ def write_atomic(path: Path, content: str) -> None:
     Args:
         path: existing file to replace.
         content: new UTF-8 text content.
+        newline: how line endings are written, as for `open` (`""` as they are).
     """
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as tmp:
+        with os.fdopen(fd, "w", encoding="utf-8", newline=newline) as tmp:
             tmp.write(content)
         os.chmod(tmp_name, path.stat().st_mode & 0o7777)
         os.replace(tmp_name, path)

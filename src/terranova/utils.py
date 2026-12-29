@@ -222,7 +222,9 @@ class ConsoleLog(Log):
         """
         err_console = self.__err_console
         if self.__debug and err:
-            err_console.print_exception()
+            # There's a traceback only while an exception is being handled
+            if sys.exc_info()[0] is not None:
+                err_console.print_exception()
             err_console.print(err)
         if not isinstance(msgs, list):
             msgs = [msgs]
@@ -243,7 +245,11 @@ class ConsoleLog(Log):
                 details.append(self.__labelled("Details", err))
         for detail in details:
             for line in detail.split("\n"):
-                err_console.print(Text.assemble(("│ ", "tn.gutter"), line))
+                # An indented line is a command to paste: never wrap it
+                err_console.print(
+                    Text.assemble(("│ ", "tn.gutter"), line),
+                    soft_wrap=line.plain.startswith("    "),
+                )
 
     @staticmethod
     def __labelled(label: str, value: object) -> Text:
