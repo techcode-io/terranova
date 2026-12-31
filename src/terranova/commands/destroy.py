@@ -23,8 +23,10 @@ from terranova.commands.helpers import (
     base_option,
     complete_resource_path,
     mount_context,
+    read_manifests_and_waves,
     resolve_resource_dirs,
 )
+from terranova.graph import normalize_rel_path
 from terranova.utils import AppContext, log
 
 
@@ -36,14 +38,19 @@ from terranova.utils import AppContext, log
 def destroy(
     ctx: AppContext, path: str | None, auto_scope: bool, base: str | None
 ) -> None:
-    """Destroy previously-created resources."""
+    """Destroy previously-created resources, importing groups first."""
     # Find all resources manifests
     paths = resolve_resource_dirs(
         ctx.conf_dir, ctx.resources_dir, path, auto_scope, base
     )
 
-    # Format all paths
-    for full_path, rel_path in paths:
+    # Reverse of the apply order: a group is destroyed while the outputs it imports
+    # still exist
+    manifests, waves = read_manifests_and_waves(paths)
+    by_node = {normalize_rel_path(entry[1]): entry for entry in paths}
+    ordered = [by_node[node] for wave in reversed(waves) for node in wave]
+
+    for full_path, rel_path in ordered:
         log.action(f"Destroying resources: {rel_path}")
 
         # Mount terraform context
@@ -52,6 +59,7 @@ def destroy(
             ctx.resources_dir,
             ctx.terraform_shared_plugin_cache_dir,
             ctx.verbose,
+            manifest=manifests[rel_path],
             import_vars=True,
         )
 

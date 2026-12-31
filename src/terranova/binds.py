@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from io import StringIO
 from pathlib import Path
 from typing import Final, cast
@@ -26,7 +28,7 @@ from typing import Final, cast
 from proclet import Bind, CommandNotFound, EnvCmd, ErrorReturnCode
 
 from terranova.engines import ENGINE_DESCRIPTORS
-from terranova.exceptions import InvalidResourcesError
+from terranova.exceptions import InvalidResourcesError, NoOutputsError
 from terranova.parser import TfEvent, iter_events
 from terranova.utils import (
     IS_WINDOWS,
@@ -300,6 +302,9 @@ class TerraformChangeError(ErrorReturnCode):
         self.summary: ChangeSummary = summary
 
 
+_NO_OUTPUTS_WARNING = "No outputs found"
+"""Title of the warning `output -raw` prints instead of a value."""
+
 _WORKSPACE_ENTRY = re.compile(r"[* ] (\S+)")
 """A line of `workspace list`, anything else (e.g. a warning) being skipped."""
 
@@ -348,6 +353,9 @@ class Terraform(Bind):
             "CLOUDSDK_PROJECT",
             "GCLOUD_PROJECT",
             "GCP_PROJECT",
+            "GITHUB_BASE_URL",
+            "GITHUB_OWNER",
+            "GITHUB_TOKEN",
             "GOOGLE_APPLICATION_CREDENTIALS",
             "GOOGLE_CLOUD_PROJECT",
             "GOOGLE_GHA_CREDS_PATH",
@@ -356,12 +364,23 @@ class Terraform(Bind):
             *(WINDOWS_INHERIT_ENV_VARS if IS_WINDOWS else ()),
         )
 
+        # Names or patterns (`VAULT_*`) the user opted in, separated by commas
+        passed_env_vars = [
+            pattern.strip()
+            for pattern in os.environ.get("TERRANOVA_PASS_ENV", "").split(",")
+        ]
+
         # Predicate for allowed env vars
         def is_allowed_env_var(env_var: str) -> bool:
-            return env_var in inherit_env_vars or env_var.startswith(
-                # Inherit terraform env vars, inherit terranova env vars, implicit
-                # credentials for s3 backend, forward asdf for shims support
-                ("TF_", "TERRANOVA_", "AWS_", "ASDF_")
+            return (
+                env_var in inherit_env_vars
+                or env_var.startswith(
+                    # Inherit terraform env vars, inherit terranova env vars, implicit
+                    # credentials for s3 and azurerm backends, forward asdf for shims
+                    # support
+                    ("TF_", "TERRANOVA_", "AWS_", "ARM_", "ASDF_")
+                )
+                or any(fnmatchcase(env_var, pattern) for pattern in passed_env_vars)
             )
 
         env = EnvCmd.inherit(lambda k, _: is_allowed_env_var(k))
@@ -595,10 +614,24 @@ class Terraform(Bind):
         self._command("untaint", address).inherit().exec()
 
     def output(self, name: str) -> str:
-        """Show output values from your root module."""
+        """
+        Show output values from your root module.
+
+        Raises:
+            ErrorReturnCode: if the output can't be read.
+            NoOutputsError: if the state has no outputs at all.
+        """
         capture = StringIO()
         self._command("output", "-raw", name).inherit().stdout(capture).exec()
-        return capture.getvalue()
+        value = capture.getvalue()
+        # Without any output, terraform exits 0 and prints a warning on stdout. The
+        # text alone could be a genuine value, so confirm it with the JSON form.
+        if _NO_OUTPUTS_WARNING in value:
+            capture = StringIO()
+            self._command("output", "-json").inherit().stdout(capture).exec()
+            if capture.getvalue().strip() == "{}":
+                raise NoOutputsError(name)
+        return value
 
     def define(self, address: str, identifier: str) -> None:
         """Associate existing infrastructure with a Terraform resource."""
@@ -654,14 +687,23 @@ class Git(Bind):
             capture
         ).stderr(capture).exec()
         tracked = [line for line in capture.getvalue().splitlines() if line]
+        return tracked + self.untracked_files()
 
+    def untracked_files(self) -> list[str]:
+        """List untracked files that aren't ignored, relative to `cwd()`."""
         capture = StringIO()
         self._command(
             "ls-files", "--others", "--exclude-standard", "--full-name"
         ).stdout(capture).stderr(capture).exec()
-        untracked = [line for line in capture.getvalue().splitlines() if line]
+        return [line for line in capture.getvalue().splitlines() if line]
 
-        return tracked + untracked
+    def show(self, commit: str, path: str) -> str:
+        """Read the file at `path`, relative to the repo root, as of `commit`."""
+        capture = StringIO()
+        self._command("show", f"{commit}:{path}").stdout(capture).stderr(
+            StringIO()
+        ).exec()
+        return capture.getvalue()
 
     def is_tracked(self, path: Path) -> bool:
         """Whether `path` (a file, or a directory holding one) is tracked by git."""

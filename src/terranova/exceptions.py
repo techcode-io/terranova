@@ -326,6 +326,17 @@ class ImportOutputError(ExplainedError):
         )
 
 
+class NoOutputsError(ExplainedError):
+    """Represents a state without any output, e.g. of a group never applied."""
+
+    def __init__(self, name: str) -> None:
+        """Init no outputs error."""
+        super().__init__(
+            cause=f"The output `{name}` can't be read: the state has no outputs.",
+            resolution="Apply the resource group first.",
+        )
+
+
 class SelfImportNotReadyError(RunbookError):
     """Represents a self-import whose output isn't available yet when a runbook runs."""
 

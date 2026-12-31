@@ -14,7 +14,7 @@ from terranova.binds import (
     Terraform,
     TerraformChangeError,
 )
-from terranova.exceptions import InvalidResourcesError
+from terranova.exceptions import InvalidResourcesError, NoOutputsError
 from tests.conftest import FakeTerraform, commit_all
 
 
@@ -77,6 +77,39 @@ class TestTerraformCreateEnvFiltering:
         terraform = Terraform(tmp_path, plugin_cache_dir)
         terraform.graph()
         assert "RANDOM_SECRET" not in fake_terraform_bin.captured_env
+
+    def test_azure_and_github_credentials_forwarded(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_terraform_bin: FakeTerraform,
+        plugin_cache_dir: Path,
+    ) -> None:
+        monkeypatch.setenv("ARM_CLIENT_ID", "client")
+        monkeypatch.setenv("GITHUB_TOKEN", "token")
+        monkeypatch.setenv("GITHUB_OTHER", "should_not_match")
+        Terraform(tmp_path, plugin_cache_dir).graph()
+        env = fake_terraform_bin.captured_env
+        assert env["ARM_CLIENT_ID"] == "client"
+        assert env["GITHUB_TOKEN"] == "token"
+        assert "GITHUB_OTHER" not in env
+
+    def test_pass_env_forwards_names_and_patterns(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        fake_terraform_bin: FakeTerraform,
+        plugin_cache_dir: Path,
+    ) -> None:
+        monkeypatch.setenv("TERRANOVA_PASS_ENV", "DD_API_KEY, VAULT_*,")
+        monkeypatch.setenv("DD_API_KEY", "key")
+        monkeypatch.setenv("VAULT_ADDR", "addr")
+        monkeypatch.setenv("DD_APP_KEY", "should_not_match")
+        Terraform(tmp_path, plugin_cache_dir).graph()
+        env = fake_terraform_bin.captured_env
+        assert env["DD_API_KEY"] == "key"
+        assert env["VAULT_ADDR"] == "addr"
+        assert "DD_APP_KEY" not in env
 
     def test_gcp_env_vars_are_exact_match_not_prefix(
         self,
@@ -627,6 +660,21 @@ class TestTerraformOutput:
         result = Terraform(tmp_path, plugin_cache_dir).output("some_name")
         assert result == "captured-value"
         assert fake_terraform_bin.captured_argv == ["output", "-raw", "some_name"]
+
+    def test_warning_instead_of_a_value_raises(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        """Without outputs, terraform exits 0 with a warning on stdout."""
+        fake_terraform_bin.set_stdouts(["Warning: No outputs found\n", "{}\n"])
+        with pytest.raises(NoOutputsError):
+            Terraform(tmp_path, plugin_cache_dir).output("some_name")
+
+    def test_value_that_looks_like_the_warning_is_returned(
+        self, tmp_path: Path, fake_terraform_bin: FakeTerraform, plugin_cache_dir: Path
+    ) -> None:
+        fake_terraform_bin.set_stdouts(["No outputs found", '{"some_name": {}}'])
+        result = Terraform(tmp_path, plugin_cache_dir).output("some_name")
+        assert result == "No outputs found"
 
 
 class TestTerraformOtherCommands:
