@@ -125,6 +125,24 @@ macOS ships as a `.tar.gz` bundle; Linux ships as `.deb`/`.rpm` packages (instal
 `/opt/terranova` with a `/usr/bin/terranova` symlink) rather than a raw binary. Package
 metadata lives in `distributions/packages/nfpm.{amd64,arm64}.yaml`.
 
+### Documentation site
+
+```bash
+uv run poe docs:install   # npm ci (Node.js is only needed for the docs)
+uv run poe docs:dev       # serve with live reload
+uv run poe docs:build     # build into docs/.vitepress/dist, fails on dead links
+```
+
+- VitePress site in `docs/`, deployed from `main` to GitHub Pages by `.github/workflows/docs.yml`.
+- `docs/reference/cli.md` is generated (gitignored) from the click commands by
+  `scripts/tasks/docs.py`: a command or option without help text fails the build.
+- `docs/reference/manifest.md` is written by hand: update it with `schemas/manifest.py`.
+- Guide pages are the only copy of the how-tos. The README links to their sections, so renaming a
+  heading means updating that link.
+- `docs/package.json` overrides `vite` to 6.4.x: VitePress 1.6.4 requires vite 5, whose dev server
+  has security advisories.
+- Never run `terranova docs` from the repository root: it replaces `./docs` by default.
+
 ### Release
 
 ```bash

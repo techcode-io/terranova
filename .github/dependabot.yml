@@ -43,3 +43,15 @@ updates:
       pre-commit:
         patterns:
           - "*"
+
+  # Maintain dependencies of the documentation site
+  - package-ecosystem: "npm"
+    directory: "/docs"
+    schedule:
+      interval: "weekly"
+      day: "sunday"
+      time: "22:00"
+    groups:
+      docs-dependencies:
+        patterns:
+          - "*"

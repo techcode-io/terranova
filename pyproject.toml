@@ -29,7 +29,8 @@ dependencies = [
 
 [project.urls]
 Repository = "https://github.com/techcode-io/terranova"
-Documentation = "https://github.com/techcode-io/terranova"
+Homepage = "https://techcode-io.github.io/terranova/"
+Documentation = "https://techcode-io.github.io/terranova/"
 Tracker = "https://github.com/techcode-io/terranova/issues"
 
 [project.scripts]
@@ -141,6 +142,22 @@ cmd = "pytest --junitxml=reports/junit-report.xml -n=auto --timeout=900 --dist=l
 [tool.poe.tasks."test:e2e"]
 help = "Run e2e tests."
 cmd = "pytest --junitxml=reports/junit-report.xml -n=auto --timeout=900 --dist=loadgroup tests/e2e"
+
+[tool.poe.tasks."docs:cli"]
+help = "Generate the CLI reference page of the documentation site."
+script = "scripts.tasks.docs:run"
+
+[tool.poe.tasks."docs:install"]
+help = "Install the documentation site dependencies."
+cmd = "npm ci --prefix docs"
+
+[tool.poe.tasks."docs:dev"]
+help = "Serve the documentation site with live reload."
+sequence = ["docs:cli", { cmd = "npm run dev --prefix docs" }]
+
+[tool.poe.tasks."docs:build"]
+help = "Build the documentation site into docs/.vitepress/dist."
+sequence = ["docs:cli", { cmd = "npm run build --prefix docs" }]
 
 [tool.poe.tasks."release:pre"]
 help = "Create a PR with changes for release."
