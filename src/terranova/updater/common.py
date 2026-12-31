@@ -190,7 +190,7 @@ def cleanup_previous_update() -> None:
 
 def denied_path(err: PermissionError, default: Path) -> Path:
     """Path a `PermissionError` was raised for, or `default` when it names none."""
-    filename: object = err.filename  # pyright: ignore[reportAny]
+    filename: object = err.filename
     return Path(filename) if isinstance(filename, str) else default
 
 

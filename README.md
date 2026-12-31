@@ -72,7 +72,7 @@ The following steps will ensure your project is cloned properly.
 uv run poe lint
 ```
 
-- It will lint the project code using `pylint`.
+- It will lint the project code using `ruff` and type check it using `ty`.
 
 ### Format
 

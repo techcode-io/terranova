@@ -100,4 +100,4 @@ class TestTempFile:
     def test_is_removed_when_the_block_raises(self) -> None:
         with pytest.raises(RuntimeError), temp_file() as path:
             raise RuntimeError
-        assert not path.exists()
+        assert not path.exists()  # ty: ignore[possibly-unresolved-reference]

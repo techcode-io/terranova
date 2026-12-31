@@ -25,7 +25,7 @@ from marshmallow import EXCLUDE, Schema, fields, validate
 class _BaseSchema(Schema):
     """Base schema allowing unknown fields, matching the manifest's historically permissive shape."""
 
-    class Meta:
+    class Meta:  # ty: ignore[incompatible-attribute-override]
         unknown: str = EXCLUDE
 
 
