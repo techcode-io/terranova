@@ -30,7 +30,13 @@ from terranova.utils import AppContext, log
 @click.command("get")
 @click.argument("path", type=str, required=False, shell_complete=complete_resource_path)
 @click.option(
-    "--selector", "selectors", type=SelectorType(), required=False, multiple=True
+    "--selector",
+    "selectors",
+    help="Only show resources annotated with this attribute, as `name` or "
+    + "`name=value`. Repeat it to combine conditions.",
+    type=SelectorType(),
+    required=False,
+    multiple=True,
 )
 @click.pass_obj
 def get(ctx: AppContext, path: str | None, selectors: list[Selector] | None) -> None:

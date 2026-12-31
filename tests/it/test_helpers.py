@@ -536,6 +536,35 @@ class TestExtractOutputVar:
         assert "resolve import `some_name` from `producer` for `consumer`" in err
         assert "Cause:" in err
 
+    def test_source_without_outputs_exits(
+        self,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        resources_dir: Path,
+        plugin_cache_dir: Path,
+        capsys: pytest.CaptureFixture[str],
+    ) -> None:
+        _write_manifest_dir(tmp_path, "resources", "producer")
+        fake_terraform_bin.set_stdouts(["Warning: No outputs found", "{}"])
+        with pytest.raises(Exit) as exc_info:
+            extract_output_var("producer", "some_name", resources_dir, plugin_cache_dir)
+        assert exc_info.value.exit_code == 1
+        assert "terranova apply producer" in capsys.readouterr().err
+
+    def test_self_import_without_outputs_is_not_ready(
+        self,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        resources_dir: Path,
+        plugin_cache_dir: Path,
+    ) -> None:
+        _write_manifest_dir(tmp_path, "resources", "producer")
+        fake_terraform_bin.set_stdouts(["Warning: No outputs found", "{}"])
+        with pytest.raises(SelfImportNotReadyError):
+            extract_output_var(
+                "producer", "some_name", resources_dir, plugin_cache_dir, is_self=True
+            )
+
 
 class TestAutoScopeResourceDirs:
     def test_not_a_git_repo_calls_log_fatal(
@@ -665,6 +694,76 @@ class TestAutoScopeSharedDependencies:
         (group_a / "main.tf").write_text('resource "aws_x" "y" {}\n')
 
         result = auto_scope_resource_dirs(tmp_path, resources_dir)
+
+        assert result == [(group_a, "group_a")]
+
+
+def _lock_file(version: str, checksum: str) -> str:
+    return (
+        'provider "registry.terraform.io/hashicorp/null" {\n'
+        f'  version = "{version}"\n'
+        f'  hashes = [\n    "h1:{checksum}",\n  ]\n'
+        "}\n"
+    )
+
+
+class TestAutoScopeIgnoresInit:
+    @pytest.mark.parametrize("base", [None, "HEAD"])
+    def test_untracked_lock_file_and_shared_link_select_nothing(
+        self, tmp_path: Path, resources_dir: Path, base: str | None
+    ) -> None:
+        shared = tmp_path / "shared"
+        shared.mkdir()
+        (shared / "github.tf").write_text("# v1\n")
+        group_a = _write_manifest_dir_depending_on(
+            resources_dir, "group_a", "github.tf"
+        )
+        _init_git_repo(tmp_path)
+        (group_a / ".terraform.lock.hcl").write_text(_lock_file("1.0.0", "a"))
+        (group_a / "00-github.tf").symlink_to("../../shared/github.tf")
+
+        assert auto_scope_resource_dirs(tmp_path, resources_dir, base) == []
+
+    def test_new_checksums_select_nothing(
+        self, tmp_path: Path, resources_dir: Path
+    ) -> None:
+        group_a = _write_manifest_dir(tmp_path, "resources", "group_a")
+        lock_file = group_a / ".terraform.lock.hcl"
+        lock_file.write_text(_lock_file("1.0.0", "a"))
+        _init_git_repo(tmp_path)
+        lock_file.write_text(_lock_file("1.0.0", "b"))
+
+        assert auto_scope_resource_dirs(tmp_path, resources_dir) == []
+
+    def test_new_provider_version_selects_the_group(
+        self, tmp_path: Path, resources_dir: Path
+    ) -> None:
+        group_a = _write_manifest_dir(tmp_path, "resources", "group_a")
+        lock_file = group_a / ".terraform.lock.hcl"
+        lock_file.write_text(_lock_file("1.0.0", "a"))
+        _init_git_repo(tmp_path)
+        lock_file.write_text(_lock_file("1.1.0", "b"))
+
+        result = auto_scope_resource_dirs(tmp_path, resources_dir)
+
+        assert result == [(group_a, "group_a")]
+
+    @pytest.mark.parametrize("deleted", [True, False])
+    def test_lock_file_committed_or_deleted_since_base_selects_the_group(
+        self, tmp_path: Path, resources_dir: Path, deleted: bool
+    ) -> None:
+        group_a = _write_manifest_dir(tmp_path, "resources", "group_a")
+        lock_file = group_a / ".terraform.lock.hcl"
+        if deleted:
+            lock_file.write_text(_lock_file("1.0.0", "a"))
+        _init_git_repo(tmp_path)
+        if deleted:
+            lock_file.unlink()
+        else:
+            lock_file.write_text(_lock_file("1.0.0", "a"))
+        commit_all(tmp_path, "second")
+
+        result = auto_scope_resource_dirs(tmp_path, resources_dir, base="HEAD~1")
 
         assert result == [(group_a, "group_a")]
 

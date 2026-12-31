@@ -1,0 +1,308 @@
+/*
+ * terranova theme: resource groups and the order they run in.
+ * Clay is the brand and the groups being run; blue is reserved for `imports` (what flows
+ * from one group to the next). Everything else stays quiet.
+ */
+
+:root {
+  --tn-paper: #f6f7f9;
+  --tn-paper-alt: #eef0f4;
+  --tn-ink: #1d2433;
+  --tn-ink-2: #4a5365;
+  --tn-ink-3: #717a8c;
+  --tn-ink-line: #a5adbd;
+  --tn-line: #d9dde6;
+  --tn-run: #b0461c;
+  --tn-run-soft: #fbeae3;
+  --tn-import: #2f62b5;
+
+  --vp-font-family-base: "Schibsted Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+
+  --vp-c-bg: #ffffff;
+  --vp-c-bg-alt: var(--tn-paper);
+  --vp-c-bg-soft: var(--tn-paper-alt);
+  --vp-c-bg-elv: #ffffff;
+  --vp-c-text-1: var(--tn-ink);
+  --vp-c-text-2: var(--tn-ink-2);
+  --vp-c-text-3: var(--tn-ink-3);
+  --vp-c-divider: #dfe3ea;
+  --vp-c-gutter: #e8ebf0;
+  --vp-c-border: #ccd2dd;
+
+  --vp-c-brand-1: #a13f18;
+  --vp-c-brand-2: #b0461c;
+  --vp-c-brand-3: #b0461c;
+  --vp-c-brand-soft: rgba(176, 70, 28, 0.11);
+
+  --vp-code-block-bg: var(--tn-paper);
+  --vp-code-color: #8f3714;
+  --vp-code-bg: rgba(176, 70, 28, 0.08);
+  --vp-code-line-highlight-color: rgba(176, 70, 28, 0.09);
+
+  --vp-button-brand-bg: var(--vp-c-brand-3);
+  --vp-button-brand-hover-bg: #983b16;
+  --vp-button-brand-active-bg: #823212;
+  --vp-button-alt-bg: var(--tn-paper-alt);
+  --vp-button-alt-hover-bg: #e2e6ed;
+  --vp-button-alt-active-bg: #d6dbe5;
+  --vp-button-alt-text: var(--tn-ink);
+  --vp-button-alt-hover-text: var(--tn-ink);
+
+  --vp-home-hero-name-color: var(--tn-ink);
+  --vp-home-hero-image-background-image: none;
+  --vp-home-hero-image-filter: none;
+}
+
+.dark {
+  --tn-paper: #141821;
+  --tn-paper-alt: #1c212d;
+  --tn-ink: #e6e9f0;
+  --tn-ink-2: #aeb5c4;
+  --tn-ink-3: #808999;
+  --tn-ink-line: #586178;
+  --tn-line: #2b3242;
+  --tn-run: #f0895c;
+  --tn-run-soft: #3a241d;
+  --tn-import: #86b0f5;
+
+  --vp-c-bg: #141821;
+  --vp-c-bg-alt: #0f131a;
+  --vp-c-bg-soft: #1c212d;
+  --vp-c-bg-elv: #1a1f2a;
+  --vp-c-divider: #2a3040;
+  --vp-c-gutter: #0b0e14;
+  --vp-c-border: #384055;
+
+  --vp-c-brand-1: #f0895c;
+  --vp-c-brand-2: #de7547;
+  --vp-c-brand-3: #b9502a;
+  --vp-c-brand-soft: rgba(240, 137, 92, 0.15);
+
+  --vp-code-block-bg: #0f131a;
+  --vp-code-color: #f5a783;
+  --vp-code-bg: rgba(240, 137, 92, 0.12);
+
+  --vp-button-brand-bg: #b9502a;
+  --vp-button-brand-hover-bg: #c65b34;
+  --vp-button-brand-active-bg: #a34422;
+  --vp-button-alt-bg: #232938;
+  --vp-button-alt-hover-bg: #2c3446;
+  --vp-button-alt-active-bg: #353e53;
+}
+
+/* Type: one sans family carries everything, set a little tighter than the default. */
+
+body {
+  font-feature-settings: "ss01";
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  letter-spacing: -0.015em;
+}
+
+.vp-doc h1 {
+  font-size: 40px;
+  line-height: 1.15;
+  font-weight: 750;
+}
+
+.vp-doc h2 {
+  font-weight: 700;
+  border-top-color: var(--vp-c-divider);
+}
+
+.vp-doc p,
+.vp-doc li {
+  line-height: 1.7;
+}
+
+.vp-doc :not(pre) > code {
+  font-size: 0.88em;
+}
+
+/* Code blocks: framed, not floating cards. */
+
+.vp-doc div[class*="language-"] {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+}
+
+/* Hero */
+
+.VPHome .VPHero .name {
+  font-size: clamp(56px, 9vw, 88px);
+  line-height: 1;
+  font-weight: 800;
+  letter-spacing: -0.045em;
+  padding-bottom: 8px;
+}
+
+.VPHome .VPHero .text {
+  font-size: clamp(30px, 4.4vw, 48px);
+  line-height: 1.1;
+  font-weight: 650;
+  letter-spacing: -0.03em;
+  max-width: 15ch;
+}
+
+.VPHome .VPHero .tagline {
+  max-width: 34em;
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--vp-c-text-2);
+}
+
+.VPHome .VPHero .image-container {
+  width: 100%;
+  height: auto;
+  transform: none;
+}
+
+.VPHome .VPHero .image-bg {
+  display: none;
+}
+
+@media (min-width: 960px) {
+  .VPHome .VPHero .image {
+    flex-basis: 46%;
+    align-self: center;
+  }
+}
+
+@media (max-width: 959px) {
+  .VPHome .VPHero .image {
+    margin: 8px auto 32px;
+    width: min(100%, 460px);
+  }
+}
+
+/* Home sections (written in docs/index.md) */
+
+/* The home content container already provides the side gutters. */
+.tn-section {
+  max-width: 1152px;
+  margin: 0 auto;
+  padding: 56px 0 8px;
+}
+
+.vp-doc .tn-section h2 {
+  margin: 0 0 8px;
+  padding: 0;
+  border: 0;
+  font-size: 30px;
+  line-height: 1.2;
+}
+
+.vp-doc .tn-section .tn-lead {
+  margin: 0 0 28px;
+  max-width: 40em;
+  color: var(--vp-c-text-2);
+  font-size: 17px;
+}
+
+.tn-compare {
+  display: grid;
+  gap: 20px;
+  align-items: start;
+}
+
+@media (min-width: 960px) {
+  .tn-compare {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+  }
+}
+
+.tn-compare-side {
+  min-width: 0;
+}
+
+.vp-doc .tn-compare-side h3 {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  margin: 0 0 10px;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.tn-count {
+  font-weight: 450;
+  color: var(--vp-c-text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.vp-doc .tn-compare-side div[class*="language-"] {
+  margin: 0;
+}
+
+.vp-doc .tn-compare-side div[class*="language-"] + div[class*="language-"] {
+  margin-top: 12px;
+}
+
+.vp-doc .tn-compare-side div[class*="language-"] pre {
+  padding: 16px 0;
+}
+
+.vp-doc .tn-compare-side div[class*="language-"] code {
+  padding: 0 18px;
+  font-size: 13px;
+}
+
+.tn-compare-after div[class*="language-"] {
+  border-color: var(--vp-c-brand-2);
+  box-shadow: inset 3px 0 0 var(--vp-c-brand-2);
+}
+
+.tn-capabilities {
+  display: grid;
+  gap: 4px 48px;
+  margin: 0;
+}
+
+@media (min-width: 768px) {
+  .tn-capabilities {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.tn-capability {
+  padding: 18px 0;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.vp-doc .tn-capability dt {
+  font-weight: 650;
+  font-size: 17px;
+  margin: 0 0 4px;
+}
+
+.tn-emoji {
+  display: inline-block;
+  width: 1.6em;
+  font-size: 1.05em;
+}
+
+.vp-doc .tn-capability dd {
+  margin: 0 0 0 calc(1.6em * 1.05 * 17 / 16);
+  color: var(--vp-c-text-2);
+  line-height: 1.6;
+}
+
+.tn-next {
+  padding-bottom: 96px;
+}
+
+.vp-doc .tn-next p {
+  font-size: 17px;
+}
+
+/* Nav: the emoji widen each link; tighten them before the menu collapses. */
+
+@media (max-width: 1023px) {
+  .VPNavBarMenu .VPNavBarMenuLink {
+    padding: 0 7px;
+  }
+}

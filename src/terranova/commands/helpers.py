@@ -16,6 +16,7 @@
 #
 import json
 import os
+import re
 from abc import ABC
 from pathlib import Path
 from typing import cast, override
@@ -37,6 +38,7 @@ from terranova.exceptions import (
     InvalidResourcesError,
     ManifestError,
     MissingResourcesPathError,
+    NoOutputsError,
     OutsideResourcesPathError,
     SelfImportNotReadyError,
 )
@@ -360,6 +362,33 @@ def expand_with_dependents(
     )
 
 
+_LOCK_FILE_HASHES = re.compile(r"^\s*hashes\s*=\s*\[.*?\]\n?", re.MULTILINE | re.DOTALL)
+"""The checksums of a provider in a `.terraform.lock.hcl`."""
+
+
+def _is_init_lock_file(
+    git: Git, root: Path, rel: str, base_commit: str, untracked: set[str]
+) -> bool:
+    """
+    Whether a changed file is a lock file as `terranova init` writes it.
+
+    That is an untracked one, or one with other checksums (e.g. of another platform)
+    for the same providers. Otherwise, running `init` on a fresh clone could make
+    every group look changed.
+    """
+    path = root / rel
+    if path.name != ".terraform.lock.hcl":
+        return False
+    if rel in untracked:
+        return True
+    try:
+        before = git.show(base_commit, rel)
+        after = path.read_text(Constants.ENCODING_UTF_8)
+    except (ErrorReturnCode, OSError):  # Added or deleted
+        return False
+    return _LOCK_FILE_HASHES.sub("", before) == _LOCK_FILE_HASHES.sub("", after)
+
+
 def auto_scope_resource_dirs(
     conf_dir: Path, resources_dir: Path, base: str | None = None
 ) -> list[tuple[Path, str]]:
@@ -368,6 +397,7 @@ def auto_scope_resource_dirs(
     tree and staged changes vs HEAD, including untracked files).
     A change below the `shared` dir also selects every group depending on it.
     With `base`, changes are taken relative to the merge base of `base` and HEAD.
+    A lock file written by `terranova init` isn't a change.
     This function handle errors by logging and exiting.
     """
     # `conf_dir` is guaranteed to exist (`--conf-dir` requires it), unlike
@@ -388,7 +418,12 @@ def auto_scope_resource_dirs(
             base_commit = git.merge_base(base)
         except ErrorReturnCode:
             log.fatal(f"resolve the git base ref `{base}`", GitBaseRefError(base))
-    changed_files = [root / rel for rel in git.changed_files(base_commit)]
+    untracked = set(git.untracked_files())
+    changed_files = [
+        root / rel
+        for rel in git.changed_files(base_commit)
+        if not _is_init_lock_file(git, root, rel, base_commit, untracked)
+    ]
 
     all_dirs = find_all_resource_dirs(resources_dir)
     matched = dict(_match_resource_dirs(resources_dir, all_dirs, changed_files))
@@ -577,7 +612,7 @@ def extract_output_var(
     # Execute output command
     try:
         return terraform.output(name)
-    except ErrorReturnCode as err:
+    except (ErrorReturnCode, NoOutputsError) as err:
         if is_self:
             raise SelfImportNotReadyError(path, name) from err
         log.failure(
@@ -585,7 +620,8 @@ def extract_output_var(
             + (f" for `{importer}`" if importer else ""),
             ImportOutputError(path, name, importer),
         )
-        raise Exit(code=err.exit_code) from err
+        exit_code = err.exit_code if isinstance(err, ErrorReturnCode) else 1
+        raise Exit(code=exit_code) from err
 
 
 def execute_tasks(
@@ -630,9 +666,9 @@ def read_manifests_and_waves(
     """
     Read every manifest once and compute dependency-ordered waves from it.
 
-    Used by `plan`/`apply` - the only commands that resolve manifest `imports`
-    (via `mount_context(..., import_vars=True)`) and therefore need dependency
-    ordering; see `flat_wave` for commands that don't.
+    Used by `plan`/`apply`, and by `destroy` in reverse: they run many groups while
+    resolving manifest `imports` (via `mount_context(..., import_vars=True)`) and
+    therefore need dependency ordering; see `flat_wave` for commands that don't.
     """
     manifests = {rel_path: read_manifest(full_path) for full_path, rel_path in paths}
 
