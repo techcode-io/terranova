@@ -83,6 +83,21 @@ def _init_back(conf_dir: Path) -> str:
     return f"terranova --conf-dir {conf_dir.as_posix()} init app --reconfigure"
 
 
+def _share_backend(conf_dir: Path, block: str) -> None:
+    """Declare a backend in the dependency linked by `app`."""
+    _ = (conf_dir / "shared" / "provider.tf").write_text(
+        f"terraform {{\n  {block}\n}}\n"
+    )
+
+
+def _record(conf_dir: Path, backend_type: str, config: dict[str, str]) -> None:
+    """Record the backend `app` is initialized on, as terraform does."""
+    record = _resources(conf_dir) / "app" / ".terraform" / "terraform.tfstate"
+    _ = record.write_text(
+        json.dumps({"backend": {"type": backend_type, "config": config}})
+    )
+
+
 def _write_group(conf_dir: Path, rel_path: str, manifest: str) -> Path:
     group = conf_dir / "resources" / rel_path
     group.mkdir(parents=True)
@@ -111,7 +126,8 @@ def conf_dir(tmp_path: Path) -> Path:
     _write_group(conf_dir, "consumer", _CONSUMER_MANIFEST)
     _write_group(conf_dir, "other", _PLAIN_MANIFEST)
     (conf_dir / "shared").mkdir()
-    (conf_dir / "shared" / "provider.tf").write_text("# provider\n")
+    # The state location is derived from the path of each group in a shared backend
+    _share_backend(conf_dir, 'backend "s3" {}')
     # Dependency links, as `init` leaves them
     (app / "00-provider.tf").symlink_to(Path("../../shared/provider.tf"))
     (app / "nested").mkdir()
@@ -1498,6 +1514,132 @@ class TestMoveRecovery:
         assert result.exit_code == 1
         assert "trying to migrate the backend state" in result.output
         assert _has_line(result.output, "mv team/app app")
+
+
+class TestMoveStateLocation:
+    """The state follows the group with the setting its backend expects, if any."""
+
+    @pytest.mark.parametrize(
+        ("block", "config", "expected"),
+        [
+            (
+                'backend "gcs" {}',
+                {"prefix": "app"},
+                "-backend-config=prefix=team/app",
+            ),
+            (
+                'backend "pg" {}',
+                {"schema_name": "app"},
+                "-backend-config=schema_name=team_app_",
+            ),
+        ],
+    )
+    def test_migrates_with_the_setting_of_the_backend(
+        self,
+        runner: CliRunner,
+        conf_dir: Path,
+        fake_terraform_bin: FakeTerraform,
+        block: str,
+        config: dict[str, str],
+        expected: str,
+    ) -> None:
+        _share_backend(conf_dir, block)
+        _record(conf_dir, block.split('"')[1], config)
+        # Nothing at the destination
+        fake_terraform_bin.set_stdouts([None, None, None, None, None, ""])
+        result = _mv(runner, conf_dir, "app", "team/app", "--yes")
+        assert result.exit_code == 0, result.output
+
+        (attribute, value), *_ = config.items()
+        assert f"previous state at backend {attribute} `{value}`" in _flat(
+            result.output
+        )
+        inits = [argv for argv, _ in fake_terraform_bin.calls if argv[0] == "init"]
+        settings = [
+            [arg for arg in argv if arg.startswith("-backend-config")] for argv in inits
+        ]
+        probe, trial, migration = settings
+        assert trial == [f"-backend-config={attribute}={value}"]
+        assert len(probe) == 1
+        assert probe[0].startswith(expected)
+        assert migration == probe
+
+    @pytest.mark.parametrize(
+        ("block", "config"),
+        [
+            ('backend "s3" {\n    key = "legacy"\n  }', {"key": "legacy"}),
+            ('backend "http" {\n    address = "http://x"\n  }', {}),
+            ('cloud {\n    workspaces {\n      name = "app"\n    }\n  }', {}),
+        ],
+    )
+    def test_leaves_a_state_whose_location_isnt_derived(
+        self,
+        runner: CliRunner,
+        conf_dir: Path,
+        fake_terraform_bin: FakeTerraform,
+        block: str,
+        config: dict[str, str],
+    ) -> None:
+        _share_backend(conf_dir, "")
+        _ = (_resources(conf_dir) / "app" / "backend.tf").write_text(
+            f"terraform {{\n  {block}\n}}\n"
+        )
+        _record(conf_dir, "cloud" if "cloud" in block else block.split('"')[1], config)
+        result = _mv(runner, conf_dir, "app", "team/app", "--yes")
+        assert result.exit_code == 0, result.output
+        assert "Will not migrate the state" in _flat(result.output)
+        assert "previous state" not in result.output
+
+        # The state found at the destination would be its own: it isn't probed, and
+        # nothing is left to migrate after the trial (`cloud` rejects these options)
+        calls = [argv for argv, _ in fake_terraform_bin.calls]
+        assert [argv[0] for argv in calls] == [
+            "workspace",
+            "state",
+            "plan",
+            "init",
+            "plan",
+        ]
+        assert calls[3] == ["init"]
+
+    def test_recovery_of_a_state_left_in_place_doesnt_reconfigure(
+        self, runner: CliRunner, conf_dir: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _share_backend(conf_dir, "cloud {}")
+        _record(conf_dir, "cloud", {})
+        # The trial `init` fails, then the one putting back
+        fake_terraform_bin.set_exit_codes([0, 0, 0, 1, 1])
+        result = _mv(runner, conf_dir, "app", "team/app", "--yes")
+        assert result.exit_code == 1
+        assert "init app" in _flat(result.output)
+        assert "--reconfigure" not in result.output
+
+    def test_a_state_not_at_the_location_of_its_block_is_refused(
+        self, runner: CliRunner, conf_dir: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        # Initialized when the path took precedence over the block
+        _share_backend(conf_dir, "")
+        _ = (_resources(conf_dir) / "app" / "backend.tf").write_text(
+            'terraform {\n  backend "s3" {\n    key = "legacy"\n  }\n}\n'
+        )
+        _record(conf_dir, "s3", {"key": "app"})
+        result = _mv(runner, conf_dir, "app", "team/app", "--yes")
+        assert result.exit_code == 1
+        assert "with the backend key `app`, not with `legacy`" in _flat(result.output)
+        assert "init" not in [argv[0] for argv, _ in fake_terraform_bin.calls]
+
+    def test_an_unparseable_backend_changes_nothing(
+        self, runner: CliRunner, conf_dir: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _share_backend(conf_dir, "")
+        _ = (_resources(conf_dir) / "app" / "backend.tf").write_text(
+            'terraform {\n  backend "s3" {\n'
+        )
+        result = _mv(runner, conf_dir, "app", "team/app", "--yes")
+        assert result.exit_code == 1
+        assert "to detect its backend" in _flat(result.output)
+        assert (_resources(conf_dir) / "app").is_dir()
+        assert not fake_terraform_bin.was_invoked
 
 
 class TestMoveBackendRecord:

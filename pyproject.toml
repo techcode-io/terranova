@@ -21,6 +21,7 @@ dependencies = [
   "mdformat>=0.7.22", # MIT
   "proclet>=0.2.0", # Apache-2.0
   "pyserde>=0.38.0", # MIT
+  "python-hcl2>=8.2.0,<9", # MIT: `backends` relies on `hcl2.parser.PARSER_FILE`
   "rich>=15.0.0", # MIT
   "ruamel-yaml>=0.19.1", # MIT
   "urllib3>=2.8.1", # MIT

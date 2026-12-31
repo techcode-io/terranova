@@ -36,6 +36,10 @@ def _build_conf_dir(tmp_path: Path, manifest_body: str) -> tuple[Path, Path]:
     return conf_dir, consumer_dir
 
 
+def _write_backend(consumer_dir: Path, block: str) -> None:
+    (consumer_dir / "backend.tf").write_text(f"terraform {{\n  {block}\n}}\n")
+
+
 def _write_shared_dependency(conf_dir: Path) -> None:
     shared_x = conf_dir / "shared" / "shared_x"
     shared_x.mkdir(parents=True)
@@ -210,10 +214,187 @@ class TestInitTerraformInvocation:
     def test_backend_config_key_uses_relative_path(
         self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
     ) -> None:
-        conf_dir, _ = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(consumer_dir, 'backend "s3" {\n    bucket = "b"\n  }')
         result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
         assert result.exit_code == 0
         assert "-backend-config=key=consumer" in fake_terraform_bin.captured_argv
+
+    def test_backend_config_prefix_for_gcs(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(consumer_dir, 'backend "gcs" {\n    bucket = "b"\n  }')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        argv = fake_terraform_bin.captured_argv
+        assert "-backend-config=prefix=consumer" in argv
+        assert not any(arg.startswith("-backend-config=key=") for arg in argv)
+
+    def test_backend_config_key_set_by_user_is_kept(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(consumer_dir, 'backend "s3" {\n    key = "mine"\n  }')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert not any(
+            arg.startswith("-backend-config")
+            for arg in fake_terraform_bin.captured_argv
+        )
+
+    def test_backend_from_shared_dependency(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, _ = _build_conf_dir(tmp_path, _MANIFEST_WITH_DEPENDENCY)
+        shared_x = conf_dir / "shared" / "shared_x"
+        shared_x.mkdir(parents=True)
+        (shared_x / "main.tf").write_text('terraform {\n  backend "consul" {}\n}\n')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "-backend-config=path=consumer" in fake_terraform_bin.captured_argv
+
+    @pytest.mark.parametrize("backend", ["", 'backend "local" {}'])
+    def test_no_backend_config_for_local_state(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        backend: str,
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(consumer_dir, backend)
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert not any(
+            arg.startswith("-backend-config")
+            for arg in fake_terraform_bin.captured_argv
+        )
+
+    def test_cloud_is_left_to_its_workspace_mapping(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(
+            consumer_dir,
+            'cloud {\n    organization = "o"\n    workspaces {\n      tags = ["t"]\n    }\n  }',
+        )
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "Cannot derive" not in result.output
+        assert not any(
+            arg.startswith("-backend-config")
+            for arg in fake_terraform_bin.captured_argv
+        )
+        assert "TF_WORKSPACE" not in fake_terraform_bin.captured_env
+
+    def test_unparseable_backend_aborts(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        (consumer_dir / "backend.tf").write_text('terraform {\n  backend "s3" {\n')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 1
+        assert "Failed to detect the backend of consumer" in result.output
+        assert "Cannot parse" in result.output
+        assert not fake_terraform_bin.was_invoked
+
+    def test_shared_http_backend_warns(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, _ = _build_conf_dir(tmp_path, _MANIFEST_WITH_DEPENDENCY)
+        shared_x = conf_dir / "shared" / "shared_x"
+        shared_x.mkdir(parents=True)
+        (shared_x / "main.tf").write_text(
+            'terraform {\n  backend "http" {\n    address = "http://x"\n  }\n}\n'
+        )
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "Cannot derive a state location for consumer" in result.output
+        assert not any(
+            arg.startswith("-backend-config")
+            for arg in fake_terraform_bin.captured_argv
+        )
+
+    def test_own_http_backend_doesnt_warn(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _ = fake_terraform_bin
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        _write_backend(consumer_dir, 'backend "http" {\n    address = "http://x"\n  }')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "Cannot derive" not in result.output
+
+    def test_shared_key_is_overridden(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, _ = _build_conf_dir(tmp_path, _MANIFEST_WITH_DEPENDENCY)
+        shared_x = conf_dir / "shared" / "shared_x"
+        shared_x.mkdir(parents=True)
+        (shared_x / "main.tf").write_text(
+            'terraform {\n  backend "s3" {\n    key = "terraform.tfstate"\n  }\n}\n'
+        )
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "-backend-config=key=consumer" in fake_terraform_bin.captured_argv
+
+    @pytest.mark.parametrize(
+        ("second_key", "collides"),
+        [("terraform.tfstate", True), ("other.tfstate", False), (None, False)],
+    )
+    def test_copied_key_collision_warns(
+        self,
+        runner: CliRunner,
+        tmp_path: Path,
+        fake_terraform_bin: FakeTerraform,
+        second_key: str | None,
+        collides: bool,
+    ) -> None:
+        _ = fake_terraform_bin
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        other_dir = consumer_dir.parent / "other"
+        other_dir.mkdir()
+        (other_dir / "manifest.yml").write_text(
+            textwrap.dedent(_MANIFEST_NO_DEPENDENCY)
+        )
+        _write_backend(
+            consumer_dir, 'backend "s3" {\n    key = "terraform.tfstate"\n  }'
+        )
+        key = f'\n    key = "{second_key}"\n  ' if second_key else ""
+        _write_backend(other_dir, f'backend "s3" {{{key}}}')
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        # Groups are initialized in no particular order
+        assert ("is at the same location as" in result.output) == collides
+
+    def test_shared_local_path_warns(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        _ = fake_terraform_bin
+        conf_dir, _ = _build_conf_dir(tmp_path, _MANIFEST_WITH_DEPENDENCY)
+        shared_x = conf_dir / "shared" / "shared_x"
+        shared_x.mkdir(parents=True)
+        (shared_x / "main.tf").write_text(
+            'terraform {\n  backend "local" {\n    path = "/srv/state"\n  }\n}\n'
+        )
+        result = runner.invoke(main, args=["--conf-dir", str(conf_dir), "init"])
+        assert result.exit_code == 0
+        assert "Cannot derive a state location for consumer" in result.output
+
+    def test_no_backend_skips_detection(
+        self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform
+    ) -> None:
+        conf_dir, consumer_dir = _build_conf_dir(tmp_path, _MANIFEST_NO_DEPENDENCY)
+        # Neither parsed nor warned about: the backend isn't configured at all
+        (consumer_dir / "backend.tf").write_text('terraform {\n  backend "http" {\n')
+        result = runner.invoke(
+            main, args=["--conf-dir", str(conf_dir), "init", "--no-backend"]
+        )
+        assert result.exit_code == 0
+        argv = fake_terraform_bin.captured_argv
+        assert "-backend=false" in argv
+        assert not any(arg.startswith("-backend-config") for arg in argv)
 
     def test_flags_forwarded(
         self, runner: CliRunner, tmp_path: Path, fake_terraform_bin: FakeTerraform

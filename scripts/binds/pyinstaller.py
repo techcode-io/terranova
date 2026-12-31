@@ -40,6 +40,7 @@ class PyInstaller(Bind):
         exclude_modules: tuple[str, ...] = (),
         hidden_imports: tuple[str, ...] = (),
         add_data: tuple[tuple[str, str], ...] = (),
+        hooks_dirs: tuple[str, ...] = (),
     ) -> None:
         """Generate pyinstaller config and build binary."""
         args = ["-n", "terranova", "--onedir", "--noconfirm", "--optimize=1"]
@@ -52,6 +53,10 @@ class PyInstaller(Bind):
         for src, dst in add_data:
             # PyInstaller separates source and destination with the OS path separator
             args.extend(["--add-data", f"{src}{os.pathsep}{dst}"])
+
+        # Hooks for packages that PyInstaller doesn't know how to bundle
+        for hooks_dir in hooks_dirs:
+            args.extend(["--additional-hooks-dir", hooks_dir])
 
         args.append("./bin/terranova")
         self._command(*args).inherit_out().exec()
