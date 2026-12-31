@@ -105,7 +105,7 @@ class MigrationRecipe:
     """Manifest version the recipe produces."""
 
     @classmethod
-    def needs_prompt(cls, data: dict[str, Any]) -> bool:  # pyright: ignore[reportExplicitAny, reportUnusedParameter]
+    def needs_prompt(cls, data: dict[str, Any]) -> bool:
         """
         Whether migrating this manifest requires the user's choices.
 
@@ -137,7 +137,7 @@ class MigrationRecipe:
         data["version"] = DoubleQuotedScalarString(self.target)
         return self.migrate(data)
 
-    def migrate(self, data: CommentedMap) -> tuple[str, ...]:  # pyright: ignore[reportUnusedParameter]
+    def migrate(self, data: CommentedMap) -> tuple[str, ...]:
         """Change the content beyond the version bump (nothing by default)."""
         return ()
 
@@ -183,7 +183,7 @@ class MigrationTo1_4(MigrationRecipe):
 
     @classmethod
     @override
-    def needs_prompt(cls, data: dict[str, Any]) -> bool:  # pyright: ignore[reportExplicitAny]
+    def needs_prompt(cls, data: dict[str, Any]) -> bool:
         """Only manifests without an `engine` section need to choose one."""
         return "engine" not in data
 
@@ -218,7 +218,7 @@ class MigrationTo1_4(MigrationRecipe):
         data["engine"] = CommentedMap(
             name=self.engine.name, version=self.engine.version
         )
-        data.yaml_set_comment_before_after_key("engine", before="\n")  # pyright: ignore[reportUnknownMemberType]
+        data.yaml_set_comment_before_after_key("engine", before="\n")
         return (ADD_ENGINE_CHANGE,)
 
 
@@ -246,7 +246,7 @@ class RecipeBook:
     def recipe_for(
         self,
         recipe_type: type[MigrationRecipe],
-        data: dict[str, Any],  # pyright: ignore[reportExplicitAny]
+        data: dict[str, Any],
     ) -> MigrationRecipe:
         """
         Get the recipe to apply to a manifest.
@@ -310,7 +310,7 @@ def recipes_from(version: str) -> list[type[MigrationRecipe]]:
     return chain
 
 
-def _read_yaml(path: Path, keep_newlines: bool = False) -> tuple[str, dict[str, Any]]:  # pyright: ignore[reportExplicitAny]
+def _read_yaml(path: Path, keep_newlines: bool = False) -> tuple[str, dict[str, Any]]:
     """
     Read a manifest as raw text and as a plain mapping carrying a `version`.
 
@@ -323,15 +323,15 @@ def _read_yaml(path: Path, keep_newlines: bool = False) -> tuple[str, dict[str, 
     except (OSError, UnicodeDecodeError) as err:
         raise UnreadableManifestError(path) from err
     try:
-        data = yaml.safe_load(text)  # pyright: ignore[reportAny]
+        data = yaml.safe_load(text)
     except yaml.YAMLError as err:
         raise InvalidManifestError(path) from err
     if not isinstance(data, dict) or "version" not in data:
         raise InvalidManifestError(path)
-    return text, data  # pyright: ignore[reportUnknownVariableType]
+    return text, data
 
 
-def _validate(path: Path, version: str, data: dict[str, Any]) -> None:  # pyright: ignore[reportExplicitAny]
+def _validate(path: Path, version: str, data: dict[str, Any]) -> None:
     """Validate `data` against the schema of manifest `version`."""
     schema_cls = MANIFEST_SCHEMAS.get(version)
     if schema_cls is None:
@@ -346,7 +346,7 @@ def _round_trip_yaml() -> YAML:
     """Build a YAML round-tripper keeping quotes and avoiding line rewrapping."""
     yml = YAML(typ="rt")
     yml.preserve_quotes = True
-    yml.indent(mapping=2, sequence=4, offset=2)  # pyright: ignore[reportAny]
+    yml.indent(mapping=2, sequence=4, offset=2)
     yml.width = 4096
     return yml
 
@@ -374,22 +374,22 @@ def migrate_manifest(
             unsupported version. The file is left untouched.
     """
     text, plain = _read_yaml(path)
-    version = str(plain["version"])  # pyright: ignore[reportAny]
+    version = str(plain["version"])
     _validate(path, version, plain)
     chain = recipes_from(version)
     if not chain:
         return MigrationOutcome(version, version)
 
     yml = _round_trip_yaml()
-    data: CommentedMap = yml.load(text)  # pyright: ignore[reportAny, reportUnknownMemberType]
+    data: CommentedMap = yml.load(text)
     changes: list[str] = []
     for recipe_type in chain:
         changes.extend(book.recipe_for(recipe_type, plain).apply(data))
 
     out = io.StringIO()
-    yml.dump(data, out)  # pyright: ignore[reportUnknownMemberType]
+    yml.dump(data, out)
     new_text = out.getvalue()
-    _validate(path, LATEST_MANIFEST_VERSION, yaml.safe_load(new_text))  # pyright: ignore[reportAny]
+    _validate(path, LATEST_MANIFEST_VERSION, yaml.safe_load(new_text))
 
     if not dry_run:
         write_atomic(path, new_text)
@@ -454,7 +454,7 @@ def _rewritten_imports(
     path: Path,
     text: str,
     version: str,
-    plain: dict[str, Any],  # pyright: ignore[reportExplicitAny]
+    plain: dict[str, Any],
     source: str,
     destination: str,
 ) -> tuple[str, int]:
@@ -474,7 +474,7 @@ def _rewritten_imports(
     _validate(path, version, plain)
     yml = _round_trip_yaml()
     try:
-        data: CommentedMap = yml.load(text)  # pyright: ignore[reportAny, reportUnknownMemberType]
+        data: CommentedMap = yml.load(text)
     except YAMLError as err:
         # Stricter than PyYAML, e.g. on duplicate keys
         raise InvalidManifestError(path) from err
@@ -487,12 +487,12 @@ def _rewritten_imports(
     positions: list[tuple[int, int, bool]] = []
     for entry in cast("list[object]", data["imports"]):
         if isinstance(entry, CommentedMap) and _import_source(entry) == source:
-            if "from" not in entry.lc.data:  # pyright: ignore[reportUnknownMemberType]
+            if "from" not in entry.lc.data:
                 # Merged in (`<<: *anchor`): rewriting the anchor would change
                 # every entry using it
                 raise InvalidManifestError(path)
-            line, column = cast("tuple[int, int]", entry.lc.value("from"))  # pyright: ignore[reportUnknownMemberType]
-            flow = bool(entry.fa.flow_style())  # pyright: ignore[reportUnknownMemberType, reportUnknownArgumentType]
+            line, column = cast("tuple[int, int]", entry.lc.value("from"))
+            flow = bool(entry.fa.flow_style())
             positions.append((line, column, flow))
     for line, column, flow in sorted(positions, reverse=True):
         if line >= len(lines) or column >= len(lines[line]):
@@ -507,18 +507,18 @@ def _rewritten_imports(
 
     # The very imports expected, each pointing where it did but at `source`
     try:
-        new_plain = yaml.safe_load(new_text)  # pyright: ignore[reportAny]
+        new_plain = yaml.safe_load(new_text)
     except yaml.YAMLError as err:
         raise InvalidManifestError(path) from err
     if not isinstance(new_plain, dict):
         raise InvalidManifestError(path)
-    _validate(path, version, new_plain)  # pyright: ignore[reportUnknownArgumentType]
+    _validate(path, version, new_plain)
     expected = [
         destination if current == source else current
         for current in map(_import_source, cast("list[object]", plain["imports"]))
     ]
     actual = list(
-        map(_import_source, cast("list[object]", new_plain.get("imports") or []))  # pyright: ignore[reportUnknownMemberType]
+        map(_import_source, cast("list[object]", new_plain.get("imports") or []))
     )
     if actual != expected:
         raise InvalidManifestError(path)
@@ -551,7 +551,7 @@ def rewrite_import_sources(
     """
     # Line endings are kept, to write them back unchanged
     text, plain = _read_yaml(path, keep_newlines=True)
-    version = str(plain["version"])  # pyright: ignore[reportAny]
+    version = str(plain["version"])
     imports = cast("object", plain.get("imports"))
     if not isinstance(imports, list):
         return 0

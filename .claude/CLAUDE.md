@@ -72,14 +72,14 @@ uv run poe project:license
 ### Code Quality
 
 ```bash
-# Lint with pylint
+# Lint with ruff, type check with ty and verify license headers
 uv run poe lint
 
 # Format code (import sorting + black-style formatting)
 uv run poe fmt
 
-# Type check with basedpyright
-uv run basedpyright
+# Type check with ty
+uv run ty check
 ```
 
 ### Testing
@@ -251,7 +251,7 @@ Use pytest fixtures from `conftest.py` for common test setup (temp directories, 
 
 - **Formatting**: `ruff format` (black-compatible)
 - **Imports**: Sorted with `ruff check --select I`
-- **Type Hints**: Full type hints required (checked with basedpyright)
+- **Type Hints**: Full type hints required (checked with ty)
 - **Line Length**: Implicit (ruff default 88)
 - **Docstrings**: Present on public methods and classes
 - **Comments**: Only where logic isn't self-evident

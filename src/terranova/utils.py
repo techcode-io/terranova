@@ -36,7 +36,7 @@ from terranova.exceptions import ExplainedError
 @dataclass_transform(field_specifiers=(field,))
 def serde[T](cls: type[T]) -> type[T]:
     """Shorthand for serde with type check disabled."""
-    return inner_serde(cls, type_check=disabled)
+    return inner_serde(cls, type_check=disabled)  # ty: ignore[invalid-explicit-return]
 
 
 def int_or_default(value: object, default: int) -> int:

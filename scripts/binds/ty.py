@@ -19,15 +19,15 @@ from proclet import Bind, CommandNotFound
 from scripts.utils import fatal
 
 
-class BasedPyright(Bind):
-    """Represents a bind to basedpyright command."""
+class Ty(Bind):
+    """Represents a bind to ty command."""
 
     def __init__(self) -> None:
-        """Init basedpyright bind."""
+        """Init ty bind."""
         try:
-            super().__init__("basedpyright")
+            super().__init__("ty")
         except CommandNotFound as err:
-            fatal("detect basedpyright binary", err)
+            fatal("detect ty binary", err)
 
     def check(self) -> None:
         """
@@ -36,4 +36,4 @@ class BasedPyright(Bind):
         Raises:
             ErrorReturnCode: if type errors are found.
         """
-        self._command().inherit_out().exec()
+        self._command("check").inherit_out().exec()

@@ -279,11 +279,7 @@ def _parse(file: Path, content: str) -> JsonValue:
         return cast(JsonValue, json.loads(content))
 
     # Imported lazily: it takes a while, and only `init` needs it
-    # `loads` returns an untyped `dict`
-    from hcl2 import (
-        loads,  # pyright: ignore[reportUnknownVariableType]
-        parser,
-    )
+    from hcl2 import loads, parser
     from hcl2.utils import SerializationOptions
     from lark.exceptions import LarkError
 

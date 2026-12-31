@@ -143,10 +143,10 @@ class HttpClient:
                 total=3, backoff_factor=0.5, status_forcelist=(500, 502, 503, 504)
             ),
         }
-        self.__direct: urllib3.PoolManager = urllib3.PoolManager(**options)  # pyright: ignore[reportArgumentType]
+        self.__direct: urllib3.PoolManager = urllib3.PoolManager(**options)  # ty: ignore[invalid-argument-type]
         proxies = urllib.request.getproxies()
         self.__proxies: dict[str, urllib3.ProxyManager] = {
-            scheme: urllib3.ProxyManager(url, **options)  # pyright: ignore[reportArgumentType]
+            scheme: urllib3.ProxyManager(url, **options)  # ty: ignore[invalid-argument-type]
             for scheme in ("https", "http")
             if (url := proxies.get(scheme))
         }

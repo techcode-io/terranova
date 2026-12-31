@@ -1296,7 +1296,7 @@ class TestMoveTrial:
         _ = fake_terraform_bin
         before = self._manifests(conf_dir)
 
-        plan = mv_command._workspaces_with_changes  # pyright: ignore[reportPrivateUsage]
+        plan = mv_command._workspaces_with_changes
         plans: list[None] = []
 
         def interrupt_the_trial(*args: object) -> list[str]:
@@ -1304,7 +1304,7 @@ class TestMoveTrial:
             plans.append(None)
             if len(plans) == 2:
                 raise KeyboardInterrupt
-            return plan(*args)  # pyright: ignore[reportArgumentType]
+            return plan(*args)  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(mv_command, "_workspaces_with_changes", interrupt_the_trial)
         result = _mv(runner, conf_dir, "app", "team/app", "--yes")
@@ -1507,7 +1507,7 @@ class TestMoveRecovery:
         def interrupt(*args: object, **kwargs: object) -> None:
             if kwargs.get("migrate_state"):
                 raise KeyboardInterrupt
-            init(*args, **kwargs)  # pyright: ignore[reportArgumentType]
+            init(*args, **kwargs)  # ty: ignore[invalid-argument-type]
 
         monkeypatch.setattr(mv_command, "init_resource_group", interrupt)
         result = _mv(runner, conf_dir, "app", "team/app", "--yes")

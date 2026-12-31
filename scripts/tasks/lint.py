@@ -18,9 +18,9 @@ import sys
 
 from proclet import ErrorReturnCode
 
-from scripts.binds.basedpyright import BasedPyright
 from scripts.binds.git import Git
 from scripts.binds.ruff import Ruff
+from scripts.binds.ty import Ty
 from scripts.binds.uv import Uv
 from scripts.utils import fatal
 
@@ -35,11 +35,11 @@ def check_ruff() -> None:
         sys.exit(err.exit_code)
 
 
-def check_basedpyright() -> None:
-    """Type check codebase with basedpyright."""
+def check_ty() -> None:
+    """Type check codebase with ty."""
     print("Type checking codebase")
     try:
-        BasedPyright().check()
+        Ty().check()
     except ErrorReturnCode as err:
         # Forward exit code without traceback
         sys.exit(err.exit_code)
@@ -74,5 +74,5 @@ def check_license_headers() -> None:
 def run() -> None:
     """Run all lint checks: formatting, type checking, and license headers."""
     check_ruff()
-    check_basedpyright()
+    check_ty()
     check_license_headers()
